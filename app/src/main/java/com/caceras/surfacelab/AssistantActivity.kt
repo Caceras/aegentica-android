@@ -65,7 +65,6 @@ class AssistantActivity : Activity() {
         if (foreground && !isFinishing && !listening && !busy() && question.isBlank() && input.text.isBlank() &&
             (ears ?: Ears(this).also { ears = it }).available()) listen()
     }
-    private val noScreen = Runnable { settled = true; showContext() }
     private var dictationBase = ""
     private var renderedSteps = emptyList<AgentStep>()
     private lateinit var chip: LinearLayout
@@ -93,7 +92,6 @@ class AssistantActivity : Activity() {
     private var request = 0
     private var question = ""
     private var reply = ""
-    private var settled = false
     private var invocation = 0
     /** Text selected in another app (the selection menu's "Ægentica"); null for the assistant gesture. */
     private var selection: String? = null
@@ -152,7 +150,7 @@ class AssistantActivity : Activity() {
         else -> "Ask anything"
     }
 
-    private fun context(): ScreenContext = selection?.let { ScreenContext(source, it, null, true) }
+    private fun context(): ScreenContext = selection?.let { ScreenContext(source, it) }
         ?: sharedScreen().takeIf { screenOn() } ?: ScreenContext()
 
     private fun press() = ColorStateList.valueOf(ink(R.color.ask_press))
@@ -600,7 +598,7 @@ class AssistantActivity : Activity() {
 
     private fun chipTapped() {
         if (selection != null) { previewContext(); return }
-        if (sharedScreen().empty) { if (settled) { cancelListening(); setup(this) }; return }
+        if (sharedScreen().empty) { if (!waitingForScreen()) { cancelListening(); setup(this) }; return }
         val on = !screenOn()
         // The agent replays prior messages on every request. Leaving out the screen must also
         // leave out the screenshot in the first message and any answers derived from it.
@@ -631,7 +629,7 @@ class AssistantActivity : Activity() {
     )
 
     private fun start(intent: Intent?, restored: Retained? = null, recreated: Boolean = false) {
-        main.removeCallbacks(noScreen); main.removeCallbacks(automaticMic)
+        main.removeCallbacks(automaticMic)
         pendingMic = false
         localOnly = restored?.local == true
         completed.clear(); history.removeAllViews(); recovery.removeAllViews()
@@ -645,8 +643,6 @@ class AssistantActivity : Activity() {
         val internal = intent?.component?.className == AssistantActivity::class.java.name
         val direct = !internal || intent?.getBooleanExtra(DIRECT, false) == true
         invocation = restored?.owner ?: if (selection != null || direct || intent?.action == Intent.ACTION_PROCESS_TEXT) -1 else ScreenContexts.invocation
-        settled = invocation < 0
-        if (!settled) main.postDelayed(noScreen, 1800)
         question = ""; reply = ""; answer.text = ""; asked.text = ""; status.text = ""; actions.removeAllViews(); follows.removeAllViews(); input.setText("")
         agent?.listener = null; agent = null; agentScreenSent = false; agentMode = false
         renderedSteps = emptyList()
@@ -737,17 +733,16 @@ class AssistantActivity : Activity() {
         }
         val on = screenOn()
         val app = appName(c.app).ifBlank { "Screen" }
-        if (c.arrived && !ScreenContexts.pending) settled = true
         seen.text = when {
             !c.empty && on -> app
             !c.empty -> "Screen off"
-            !settled -> "Reading…"
+            waitingForScreen() -> "Reading…"
             else -> "No screen"
         }
         chip.contentDescription = when {
             !c.empty && on -> "Including $app: " + listOfNotNull("screenshot".takeIf { c.screenshot != null }, "screen text".takeIf { c.text.isNotBlank() }).joinToString(" and ") + ". Hold to preview. Tap to start fresh without this screen."
             !c.empty -> "The screen is left out. Tap to include it."
-            !settled -> "Reading the screen"
+            waitingForScreen() -> "Reading the screen"
             intent?.getBooleanExtra(DIRECT, false) == true -> "No screen shared. Tap to set up the assistant gesture."
             else -> "Android shared nothing from this screen. Tap for assistant settings."
         }
@@ -890,7 +885,7 @@ class AssistantActivity : Activity() {
         val waiting = capture.waiting
         val retry = agent?.view()?.steps.isNullOrEmpty()
         stop()
-        if (waiting) { inform("Stopped before sending."); showSuggestions(); return }
+        if (waiting) { inform(getString(R.string.assistant_cancelled)); showSuggestions(); return }
         recover("Stopped.", allowRetry = retry)
     }
 

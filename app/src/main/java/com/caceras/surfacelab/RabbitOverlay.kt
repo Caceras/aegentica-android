@@ -583,7 +583,7 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
         val current = PhoneAgent.current?.takeIf { it.running && !it.stopping }
         if (current == null && !afterCapture && screenPending && screenOn && summoned == ScreenContexts.invocation && ScreenContexts.pending) {
             capture.await(summoned) { submit(words, aloud, afterCapture = true) }
-            status.text = "Reading the screen…"
+            status.setText(R.string.assistant_reading)
             stop.visibility = View.VISIBLE; updateShortcuts()
             return
         }
@@ -605,7 +605,7 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
         if (!capture.waiting) return
         capture.cancel()
         stop.visibility = View.GONE
-        status.text = "Stopped before sending."
+        status.setText(R.string.assistant_cancelled)
         updateShortcuts()
     }
 
@@ -733,7 +733,7 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
         }
         val plain = Markdown.strip(Prompts.reply(view.answer))
         fun add(drawable: Int, description: String, tagName: String, run: () -> Unit) = actions.addView(icon(drawable, description, tagName) { run() }, LinearLayout.LayoutParams(dp(40), dp(40)))
-        add(R.drawable.ic_copy, "Copy", "rabbit-copy") { NativePrivacy.copy(context, "Ægentica", plain); status.text = "Copied." }
+        add(R.drawable.ic_copy, "Copy", "rabbit-copy") { NativePrivacy.copy(context, "Ægentica", plain); status.setText(R.string.assistant_copied) }
         add(R.drawable.ic_volume, "Read aloud", "rabbit-read") { speak(view.answer) }
         add(R.drawable.ic_arrow_up_right, "Open in the sheet", "rabbit-open-sheet") { context.startActivity(AssistantActivity.resume(context)); collapse() }
         add(R.drawable.ic_close, "Close", "rabbit-dismiss") { hideSoon(0) }

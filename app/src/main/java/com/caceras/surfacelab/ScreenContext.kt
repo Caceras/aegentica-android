@@ -13,7 +13,7 @@ import java.lang.ref.WeakReference
  * the app's package, the visible text and a screenshot. Held in memory for
  * the open assistant panel only; never stored, exported or synced.
  */
-data class ScreenContext(val app: String = "", val text: String = "", val screenshot: Bitmap? = null, val arrived: Boolean = false) {
+data class ScreenContext(val app: String = "", val text: String = "", val screenshot: Bitmap? = null) {
     val empty get() = text.isBlank() && screenshot == null
 }
 
@@ -37,11 +37,24 @@ object ScreenContexts {
     val pending get() = awaitingText || awaitingImage
     private var open = true
 
+    // One deadline for both surfaces. Some devices never deliver even a null callback.
+    // Once we say "No screen", a late result must not silently attach to a typed question.
+    private val timeout = Runnable {
+        if (pending) {
+            open = false
+            awaitingText = false
+            awaitingImage = false
+            update { it }
+        }
+    }
+
     /** A new invocation: forget the previous screen before the new one arrives. */
     fun begin(owner: android.service.voice.VoiceInteractionSession? = null, text: Boolean = false, image: Boolean = false) {
         open = true
         awaitingText = text
         awaitingImage = image
+        main.removeCallbacks(timeout)
+        if (pending) main.postDelayed(timeout, 1800)
         invocation++
         session = owner?.let { WeakReference(it) }
         update { ScreenContext() }
@@ -49,17 +62,18 @@ object ScreenContexts {
     fun text(app: String, text: String, owner: Int? = null) {
         if (owner != null && (owner != invocation || !open)) return
         awaitingText = false
-        update { it.copy(app = app.ifBlank { it.app }, text = text.take(MAX_TEXT), arrived = true) }
+        update { it.copy(app = app.ifBlank { it.app }, text = text.take(MAX_TEXT)) }
     }
     fun screenshot(bitmap: Bitmap?, owner: Int? = null) {
         if (owner != null && (owner != invocation || !open)) return
         awaitingImage = false
         val small = bitmap?.let { scaled(it) }
-        update { it.copy(screenshot = small, arrived = true) }
+        update { it.copy(screenshot = small) }
     }
     /** The panel of invocation [owner] closed: drop the screenshot and end the system session. */
     fun clear(owner: Int = invocation) {
         if (owner != invocation) return
+        main.removeCallbacks(timeout)
         open = false
         awaitingText = false
         awaitingImage = false

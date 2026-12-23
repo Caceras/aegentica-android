@@ -235,7 +235,7 @@ class AssistantTest {
 
     @Test fun `talking live about a screen sends its text in the instructions and one screenshot after setup`() {
         val sockets = mutableListOf<LiveAndInsightsTest.FakeSocket>()
-        val screen = ScreenContext("com.example", sheet, ScreenContexts.scaled(screenshot()), true)
+        val screen = ScreenContext("com.example", sheet, ScreenContexts.scaled(screenshot()))
         val session = LiveSession(context, "k", LiveAndInsightsTest.FakeAudio(), LiveAndInsightsTest.Recorder(), screen = screen) { _, listener -> LiveAndInsightsTest.FakeSocket(listener).also { sockets += it } }
         session.start(); idle()
         sockets.last().listener.opened(); idle()
@@ -368,6 +368,24 @@ class AssistantTest {
         assertTrue(byTag(root, "assistant-tools").isShown)
         activity.pause().stop().destroy()
         voice.destroy()
+    }
+
+    @Test fun `when Android returns nothing the tools appear and later questions go immediately without a screen`() {
+        val brain = StubBrain(true); Brains.useForTest(brain)
+        ScreenContexts.begin(text = true, image = true)
+        val owner = ScreenContexts.invocation
+        val activity = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context)).setup()
+        val root = activity.get().window.decorView
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        assertTrue(byTag(root, "assistant-tools").isShown)
+        ScreenContexts.text("other", "Late text", owner)
+        ScreenContexts.screenshot(screenshot(), owner); idle()
+        assertTrue(ScreenContexts.current.empty)
+        (byTag(root, "assistant-input") as TextView).text = "What time is it?"
+        byTag(root, "assistant-ask").performClick()
+        assertEquals("What time is it?", brain.instruction)
+        assertEquals("", brain.input); assertNull(brain.looked)
+        activity.pause().stop().destroy()
     }
 
     @Test fun `a missing capture callback times out with just the available text`() {

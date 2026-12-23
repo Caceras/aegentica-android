@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ægentica AI</string>
+    <string name="assistant_reading">Reading the screen…</string>
+    <string name="assistant_cancelled">Stopped before sending.</string>
+    <string name="assistant_copied">Copied.</string>
     <string name="shortcut_transcribe">Transcribe</string>
     <string name="shortcut_beta">Continue chat</string>
 

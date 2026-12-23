@@ -280,7 +280,6 @@ class AssistantSheetTest {
 
     @Test fun `stopping or leaving during capture sends nothing and a late screenshot cannot reopen a closed screen`() {
         ScreenContexts.begin(text = true, image = true)
-        val owner = ScreenContexts.invocation
         val activity = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context)).setup()
         val root = activity.get().window.decorView
         (byTag(root, "assistant-input") as TextView).text = "Help"
@@ -288,8 +287,16 @@ class AssistantSheetTest {
         byTag(root, "assistant-ask").performClick()
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
         assertNull(PhoneAgent.current); assertEquals("Help", text(root, "assistant-input"))
-        byTag(root, "assistant-ask").performClick()
         activity.pause().stop().destroy()
+
+        ScreenContexts.begin(text = true, image = true)
+        val owner = ScreenContexts.invocation
+        val second = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context)).setup()
+        val next = second.get().window.decorView
+        (byTag(next, "assistant-input") as TextView).text = "Another question"
+        byTag(next, "assistant-ask").performClick()
+        assertEquals("Stop", byTag(next, "assistant-ask").contentDescription)
+        second.pause().stop().destroy()
         ScreenContexts.screenshot(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888), owner)
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
         assertTrue(ScreenContexts.current.empty); assertNull(PhoneAgent.current)
