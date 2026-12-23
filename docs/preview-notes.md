@@ -1,6 +1,17 @@
 # Current preview changes
 
-**New in this build:**
+**Ask about the app in front of you**
+
+- The new sheet shows the model and attached screen. Hold the app name for a preview. Tap it to leave the screen out and start fresh.
+- Tap **Explain**, **Summarize** or **Draft a reply** in the sheet or floating bar. Quick questions give Android a moment to finish sharing. With no screen, open phone tools, take a note or transcribe.
+- Ask follow-ups and scroll back through recent replies, including on device. Rotation keeps your draft and pauses the microphone.
+- Dictate into a draft without sending it. Type to interrupt, or silence a spoken answer while you read.
+- Failed questions stay editable. Try again or switch to Nano when available. Ægentica won’t automatically repeat a failed action.
+- Find **Ask Ægentica** and **Digital assistant** in the Phone menu. [Read the setup guide](https://github.com/Caceras/aegentica-android/blob/main/docs/getting-started.md#use-the-digital-assistant).
+
+**Before reinstalling**, export your workspace with **Notes and tasks → More → Export everything**. Recordings, keys and settings are excluded. Keep your current installation if you still need local recordings.
+
+**Earlier previews**
 - **The Ægentica bar instead of Glimt.** *Browse the web with the bar* in the Phone menu now opens the Ægentica bar at aegentica.se/bar: the same bar as Glimt, in Ægentica's black-and-white look, signed in with your aegentica.se sign-in, so there is no OpenRouter key to paste. It can hand a question to Ægentica, save a chat there, and open Ægentica.
 - **A browser in the sheet.** Ask Ægentica to look something up on a website: it opens the page right in the sheet, where you see it and can use it too, reads it and clicks or types for you after you allow it. Buying, sending and submitting always ask; it never types passwords (type them in the page yourself). Up to four pages, one chip each; *See the page* in the floating bar opens them.
 - **The rabbit from Glimt.** The rabbit over your apps now uses the same 13 drawings and moves as in Glimt: it hops or leaps to land beside what it works on, pounces on a tap, looks while it reads, begs while it waits for you, waves when done, and loafs and sleeps when left alone. It has no name, and the app no longer calls it a genie.
@@ -62,5 +73,3 @@
 - **Agent voice (AI page):** real-time voice with your own LiveKit agent. It runs any OpenRouter model, or Gemini Live, and searches your notes. It can see a screen you share while you use other apps, and suggests timers, alarms, events, places, calls, searches and notes that run only when you tap them. It runs on your own server next to your LiveKit; [setup](https://github.com/Caceras/my-surface-app/blob/main/docs/agent.md).
 - **Talk about this screen:** from the assistant, *Talk live* starts Gemini Live with the screenshot and screen text already shared.
 - **Earlier in this preview:** Record audio and speaker-labelled Gemini Transcribe (build 183); Live voice, Insights and the Transcribe tile (build 180); Transcribe, Polish, recall and the Markdown vault (build 176).
-
-Try on the Pixel: Settings → *Phone assistant* → *Open settings* → choose Ægentica AI. Open any app, swipe up from a bottom corner, and tap *Explain this*. Then Connected AI → *OpenRouter* → paste a key with a credit limit → turn on voice and the assistant, and ask again. Signing continuity is still not provisioned: export your workspace before any reinstall.

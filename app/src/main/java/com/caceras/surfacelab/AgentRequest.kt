@@ -20,11 +20,17 @@ sealed class AgentTurn {
         val appName: String = "",
         val screen: String = "",
         val selection: Boolean = false,
-        val screenshot: ByteArray? = null,
+        screenshot: ByteArray? = null,
         val aloud: Boolean = false,
         /** Facts from the phone for this turn only (hands on or off, the person took over). */
         val notes: List<String> = emptyList(),
-    ) : AgentTurn()
+        captured: android.graphics.Bitmap? = null,
+    ) : AgentTurn() {
+        // Request serialization is on the agent worker. Compress once there, never on a tap.
+        val screenshot: ByteArray? by lazy {
+            screenshot ?: captured?.let { ScreenContexts.jpeg(ScreenContexts.scaled(it)) }
+        }
+    }
 
     class Assistant(val reply: AgentReply) : AgentTurn()
 }
@@ -44,7 +50,8 @@ object AgentRequest {
     fun systemPrompt(playbook: Playbook, hands: Boolean, now: Date = Date(), zone: TimeZone = TimeZone.getDefault(), locale: Locale = Locale.getDefault(), backend: Boolean = false, web: Boolean = false): String {
         val day = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { timeZone = zone }.format(now)
         val lines = mutableListOf(
-            "You are Ægentica, the person's assistant on their Android phone, opened on top of the app they are using. You see the screen they invoked you on (<screen>): its text, and a screenshot when it is shared.",
+            "You are Ægentica, the person's assistant on their Android phone. Use the shared <screen> or <selection> and any attached image as evidence. If they are absent, do not claim to see the screen. Ask for the missing detail only when needed.",
+            "A screen is a snapshot from invocation. If asked to write or rewrite, give ready-to-use wording in the source language. Drafting is never permission to send. Only report an action as complete when a tool confirms it.",
             // The date only: this prompt starts the cached prefix, so it must not change within a day.
             "Today: $day (${zone.id}). Locale: ${locale.toLanguageTag()}.",
             "Answer first, directly and briefly. Use Markdown: short paragraphs, lists when they help. No preamble, no filler.",
@@ -80,8 +87,8 @@ object AgentRequest {
         val content = JSONArray()
         val context = contextText(turn)
         if (context.isNotBlank()) content.put(text(context))
-        if (turn.screenshot != null) {
-            if (vision) content.put(image(turn.screenshot))
+        turn.screenshot?.let { jpeg ->
+            if (vision) content.put(image(jpeg))
             else content.put(text("[A screenshot was shared, but this model cannot see images.]"))
         }
         val voice = if (turn.aloud) "\n\n(Spoken; the answer is read aloud, so keep it short and easy to listen to.)" else ""
@@ -103,7 +110,7 @@ object AgentRequest {
             is AgentTurn.Assistant -> {
                 val reply = turn.reply
                 // Stopped before saying or asking anything: nothing to replay.
-                if (reply.empty) continue
+                if (reply.empty || reply.status == "error" || reply.status == "stopped") continue
                 out.put(AgentStream.forHistory(reply))
                 val shots = mutableListOf<ByteArray>()
                 for (call in reply.tools.filter { it.name.isNotEmpty() }) {

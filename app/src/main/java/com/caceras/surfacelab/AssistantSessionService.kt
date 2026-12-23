@@ -20,6 +20,8 @@ class AssistantSessionService : VoiceInteractionSessionService() {
  * screenshot* on; secure windows arrive empty.
  */
 class AssistantSession(context: Context) : VoiceInteractionSession(context) {
+    private var owner = -1
+
     override fun onPrepareShow(args: Bundle?, showFlags: Int) {
         super.onPrepareShow(args, showFlags)
         setUiEnabled(false)
@@ -27,7 +29,8 @@ class AssistantSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
-        ScreenContexts.begin(this)
+        ScreenContexts.begin(this, text = showFlags and SHOW_WITH_ASSIST != 0, image = showFlags and SHOW_WITH_SCREENSHOT != 0)
+        owner = ScreenContexts.invocation
         // With Ægentica hands on, the genie floats over the app and stays while the owner keeps
         // using the phone; otherwise the sheet opens, which also answers offline with Gemini Nano.
         val genie = Hands.overlay
@@ -37,12 +40,14 @@ class AssistantSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onHandleAssist(state: AssistState) {
         if (!state.isFocused) return
-        val structure = state.assistStructure ?: return
-        ScreenContexts.text(structure.activityComponent?.packageName.orEmpty(), ScreenContexts.from(structure))
+        // Secure windows and disabled sharing can return null. Resolve that part of the wait too.
+        val structure = state.assistStructure
+        val text = runCatching { structure?.let(ScreenContexts::from) }.getOrNull().orEmpty()
+        ScreenContexts.text(structure?.activityComponent?.packageName.orEmpty(), text, owner)
     }
 
     override fun onHandleScreenshot(screenshot: Bitmap?) {
-        if (screenshot != null) ScreenContexts.screenshot(screenshot)
+        ScreenContexts.screenshot(screenshot, owner)
     }
 }
 

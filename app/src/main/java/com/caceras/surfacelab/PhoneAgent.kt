@@ -116,11 +116,13 @@ class AgentSession(private val context: Context, val id: String = UUID.randomUUI
     @Volatile private var exchangeStart = 0
     @Volatile var lastError: String? = null; private set
     @Volatile var offline = false; private set
+    @Volatile private var stopped = false
     private val main = Handler(Looper.getMainLooper())
     private var emitQueued = false
     private val playbook by lazy { Playbook.get(context) }
 
     val running get() = run != null
+    internal val stopping get() = run?.aborted == true
 
     private class Run {
         @Volatile var aborted = false
@@ -150,6 +152,7 @@ class AgentSession(private val context: Context, val id: String = UUID.randomUUI
         val current = run ?: return
         if (current.aborted) return
         current.aborted = true
+        stopped = true
         current.call.get()?.cancel()
         setAside(current, STOPPED)
         tools.stop()
@@ -168,7 +171,7 @@ class AgentSession(private val context: Context, val id: String = UUID.randomUUI
     private fun start() {
         val current = Run()
         run = current
-        lastError = null; offline = false
+        lastError = null; offline = false; stopped = false
         emit(now = true)
         Thread({
             try { loop(current) } catch (e: Exception) { lastError = e.message ?: "The agent stopped unexpectedly." }
@@ -181,7 +184,7 @@ class AgentSession(private val context: Context, val id: String = UUID.randomUUI
         val ceiling = MAX_STEPS * 3
         var step = 0
         var total = 0
-        while (true) {
+        while (!run.aborted) {
             if (run.steered) {
                 run.steered = false
                 step = 0
@@ -241,7 +244,11 @@ class AgentSession(private val context: Context, val id: String = UUID.randomUUI
             require(payload.size <= 12_000_000) { "The request is too large to send. Start a new question." }
             val headers = mapOf("Content-Type" to "application/json", "Accept" to "text/event-stream, application/json",
                 "Authorization" to "Bearer $key", "X-Title" to "Ægentica phone", "HTTP-Referer" to "https://aegentica.se")
-            val response = ConnectedAI.http.post(PhoneAgent.ENDPOINT, headers, payload) { run.call.set(it) }
+            if (run.aborted || run.steered) { reply.status = "stopped"; return }
+            val response = ConnectedAI.http.post(PhoneAgent.ENDPOINT, headers, payload) {
+                run.call.set(it)
+                if (run.aborted || run.steered) throw IOException("Request cancelled.")
+            }
             try {
                 if (run.aborted || run.steered) { reply.status = "stopped"; return }
                 if (response.code !in 200..299) {
@@ -256,6 +263,11 @@ class AgentSession(private val context: Context, val id: String = UUID.randomUUI
                     when {
                         run.aborted || run.steered -> reply.status = "stopped"
                         reply.status == "error" -> lastError = reply.error
+                        reply.text.isBlank() && reply.tools.none { it.name.isNotBlank() } -> {
+                            reply.status = "error"
+                            reply.error = "The model returned no answer. Try again or choose another model."
+                            lastError = reply.error
+                        }
                         else -> reply.status = "done"
                     }
                 }
@@ -287,7 +299,14 @@ class AgentSession(private val context: Context, val id: String = UUID.randomUUI
         }
         while (!run.aborted && !run.steered) {
             val n = reader.read(buffer)
-            if (n < 0) { handle(parser.end()); return }
+            if (n < 0) {
+                // A disconnected stream can end with ordinary EOF, even in the middle of a tool call.
+                if (handle(parser.end()) && reply.finish == null) {
+                    reply.status = "error"
+                    reply.error = "The connection ended before the answer was complete."
+                }
+                return
+            }
             if (!handle(parser.push(String(buffer, 0, n)))) return
         }
     }
@@ -368,7 +387,7 @@ class AgentSession(private val context: Context, val id: String = UUID.randomUUI
         val replies = turns.filterIsInstance<AgentTurn.Assistant>().map { it.reply }
         val steps = replies.flatMap { r -> synchronized(r) { r.tools.filter { it.name.isNotEmpty() }.map { AgentStep(it.id, it.label.ifBlank { it.name.replace('_', ' ') }, it.status) } } }
         val answer = replies.lastOrNull { synchronized(it) { it.text.isNotBlank() } }?.let { synchronized(it) { it.text.toString() } }.orEmpty()
-        val error = replies.lastOrNull()?.takeIf { it.status == "error" }?.error
+        val error = replies.lastOrNull()?.takeIf { it.status == "error" }?.error ?: lastError
         val cost = replies.mapNotNull { it.usage?.cost }.takeIf { it.isNotEmpty() }?.sum()
         return AgentView(
             question = firstUser?.text.orEmpty(),
@@ -379,7 +398,7 @@ class AgentSession(private val context: Context, val id: String = UUID.randomUUI
             error = error,
             offline = offline,
             cost = cost,
-            stopped = replies.lastOrNull()?.status == "stopped",
+            stopped = stopped || replies.lastOrNull()?.status == "stopped",
             aloud = lastUser?.aloud == true,
         )
     }
@@ -471,7 +490,7 @@ object PhoneAgent {
         val withScreen = firstOfInvocation && screen != null && !screen.empty
         val turn = AgentTurn.User(text = text, app = screen?.app.orEmpty(), appName = appName,
             screen = if (withScreen) screen!!.text.take(ScreenContexts.MAX_TEXT) else "", selection = selection,
-            screenshot = if (withScreen) screen!!.screenshot?.let { ScreenContexts.jpeg(ScreenContexts.scaled(it)) } else null, aloud = aloud, notes = notes)
+            captured = if (withScreen) screen!!.screenshot else null, aloud = aloud, notes = notes)
         session.tools = PhoneTools.forAgent(context)
         Hands.newQuestion(fresh = firstOfInvocation && !session.running)
         Hands.listener = HandsBridge(session)
@@ -492,7 +511,7 @@ object PhoneAgent {
 
     fun session(context: Context, fresh: Boolean): AgentSession {
         val existing = current
-        if (existing != null && (!fresh || existing.running)) return existing
+        if (existing != null && !existing.stopping && (!fresh || existing.running)) return existing
         // The conversation it replaces is over: it goes to Ægentica's chat history when the phone is connected.
         existing?.let { Backend.saveConversation(context.applicationContext, it); SheetBrowser.closeAll() }
         return AgentSession(context.applicationContext).also { current = it; GenieStatus.changed(context.applicationContext) }

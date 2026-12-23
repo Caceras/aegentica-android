@@ -109,7 +109,9 @@ object Backend {
         turns.forEach { turn ->
             when (turn) {
                 is AgentTurn.User -> if (turn.text.isNotBlank()) messages.put(JSONObject().put("role", "user").put("text", turn.text.take(16_000)))
-                is AgentTurn.Assistant -> synchronized(turn.reply) { turn.reply.text.toString() }.takeIf { it.isNotBlank() }
+                is AgentTurn.Assistant -> synchronized(turn.reply) {
+                    turn.reply.text.toString().takeIf { it.isNotBlank() && turn.reply.status != "error" && turn.reply.status != "stopped" }
+                }
                     ?.let { messages.put(JSONObject().put("role", "assistant").put("text", Prompts.reply(it).take(16_000))) }
             }
         }

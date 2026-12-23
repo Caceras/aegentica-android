@@ -51,8 +51,8 @@ object Genie {
      */
     fun summon(context: Context, origin: Origin, text: String = "", picture: android.graphics.Bitmap? = null, app: String = "") {
         val shared = text.isNotBlank() || picture != null
+        ScreenContexts.begin()
         if (shared) {
-            ScreenContexts.begin()
             ScreenContexts.text(app, text.take(MAX_TEXT))
             picture?.let { ScreenContexts.screenshot(it) }
         }

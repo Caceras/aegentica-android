@@ -109,6 +109,7 @@ class VoiceActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (openAssistant(intent)) return
         setContentView(AdaptiveFrame(this, build()).apply { padForSystemBars() })
         readableSystemBars()
         setupMode = intent.getBooleanExtra("setup", false)
@@ -614,10 +615,20 @@ class VoiceActivity : Activity() {
         }
     }
 
+    /** Some launchers send ACTION_ASSIST instead of invoking the voice interaction session.
+     * They supply no trusted screen. Never forward another app's extras or start recording. */
+    private fun openAssistant(request: Intent): Boolean {
+        if (request.action != Intent.ACTION_ASSIST) return false
+        startActivity(AssistantActivity.intent(this, direct = true))
+        finish()
+        return true
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         stopForSetup()
+        if (openAssistant(intent)) return
         if (intent.getBooleanExtra("setup", false)) {
             showSetup()
         } else {

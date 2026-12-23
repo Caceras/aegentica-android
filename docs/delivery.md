@@ -2,13 +2,13 @@
 
 > **Everyday workspace update:** [Current behavior and limits](everyday-workspace.md) covers Today · AI · Library, SQLite migration, notes/relations/tables, explicit background reading, calendar/Beeper access and optional connected AI/routines. Earlier foreground-only and preferences-only descriptions below apply to the original chat/Voice path unless updated here.
 
-[Download Nano preview](https://github.com/Caceras/my-surface-app/releases/download/preview-improve-pixel-assistant/aegentica-ai-nano.apk) · [Install guide](getting-started.md)
+[Download Nano preview](https://github.com/Caceras/aegentica-android/releases/download/debug-latest/aegentica-ai-nano.apk) · [Install guide](getting-started.md)
 
 The rebrand preserves `com.caceras.surface.nano` and existing backups. Ægentica AI replaces the Surface Preview display name; it does not create a new app data identity. Signing compatibility still governs in-place updates.
 
 ## Which release
 
-`improve-pixel-assistant` publishes a prerelease at `preview-improve-pixel-assistant`. Its Nano asset is the current Ægentica AI experience. The main branch publishes the rolling `debug-latest` release. GitHub's `/releases/latest` points to the non-prerelease experience and may therefore be older.
+The Android app ships from `main`. Use the build-specific `debug-latest-build-<number>` link for a particular version. The rolling `debug-latest` assets follow the verified main build. The separate `preview-improve-pixel-assistant` prerelease follows a development branch.
 
 The release title includes the CI build number. The app uses version `3.0.<build>-nano` and displays it in Settings. A stable URL is a convenience, not proof that Android accepted an update: verify the installed version.
 
