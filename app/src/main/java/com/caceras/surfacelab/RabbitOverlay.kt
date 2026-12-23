@@ -1,8 +1,6 @@
 package com.caceras.surfacelab
 
 import android.animation.ValueAnimator
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.PixelFormat
@@ -111,6 +109,13 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
     private var listening = false
     private var micDownAt = 0L
     /** The screen the owner summoned the genie on goes with the first question only. */
+    private val capture = AssistantCapture()
+    private lateinit var shortcuts: HorizontalScrollView
+    private var dictationBase = ""
+    private var dictating = false
+    private val automaticMic = Runnable {
+        if (showing && form != Form.BUBBLE && !listening && !capture.waiting && input.text.isBlank()) listen(once = true)
+    }
     private var screenPending = false
     private var screenOn = true
     private var unlistenScreen: (() -> Unit)? = null
@@ -201,29 +206,56 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
             imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             setOnEditorActionListener { v, action, _ -> if (action == EditorInfo.IME_ACTION_SEND) { submit(v.text.toString(), false); true } else false }
             // Typing needs the keyboard, so only then does the bar take focus from the app.
-            setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN) { focusable(true); if (listening) ears?.cancel() }; false }
+            setOnTouchListener { _, e ->
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) { endListening(); focusable(true) }
+                false
+            }
+            afterChange {
+                if (!dictating && (listening || conversation)) endListening()
+                if (it.isNotBlank()) main.removeCallbacks(automaticMic)
+                if (capture.waiting) cancelCapture()
+                if (showing) updateShortcuts()
+            }
         }
         screenChip = text("", 13f, R.color.ask_ink_2).apply {
             tag = "rabbit-screen"; maxLines = 1; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), 0, dp(12), 0); isClickable = true
             background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(ink(R.color.ask_fill)) }
-            setOnClickListener { screenOn = !screenOn; showScreenChip() }
+            maxWidth = (context.resources.displayMetrics.widthPixels * 0.37f).toInt()
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setOnClickListener {
+                cancelCapture()
+                screenOn = !screenOn
+                context.getSharedPreferences("surfacelab", 0).edit().putBoolean("assistant_screen", screenOn).apply()
+                showScreenChip()
+            }
         }
-        model = icon(R.drawable.ic_surface, "Model", "rabbit-model") { context.startActivity(AssistantActivity.resume(context)) }
+        model = icon(R.drawable.ic_surface, "Open the assistant sheet", "rabbit-model") { openSheet() }
         mic = icon(R.drawable.ic_mic_line, "Talk to Ægentica. Tap to keep talking while it works, hold to say one thing.", "rabbit-mic", 20) { toggleConversation() }.apply {
             setOnTouchListener { v, e ->
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { micDownAt = android.os.SystemClock.uptimeMillis(); false }
+                    MotionEvent.ACTION_DOWN -> { main.removeCallbacks(automaticMic); micDownAt = android.os.SystemClock.uptimeMillis(); false }
+                    MotionEvent.ACTION_CANCEL -> { endListening(); false }
                     MotionEvent.ACTION_UP -> if (android.os.SystemClock.uptimeMillis() - micDownAt >= AssistantActivity.HOLD_MS && listening && !conversation) { ears?.stop(); v.isPressed = false; true } else false
                     else -> false
                 }
             }
             setOnLongClickListener { if (!listening) listen(once = true); true }
         }
-        send = icon(R.drawable.ic_arrow_up, "Send", "rabbit-send", 16) { submit(input.text.toString(), false) }.apply {
+        send = icon(R.drawable.ic_arrow_up, "Send", "rabbit-send", 16) {
+            when {
+                listening -> ears?.stop()
+                input.text.isNotBlank() -> submit(input.text.toString(), false)
+                hasScreen() -> submit("Explain what is on this screen.", false)
+                else -> { endListening(); focusable(true) }
+            }
+        }.apply {
             imageTintList = ColorStateList.valueOf(ink(R.color.ask_on_ink))
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ink(R.color.ask_ink)) }
         }
-        val plus = icon(R.drawable.ic_plus, "More: open in the sheet, Ægentica hands settings", "rabbit-plus") { context.startActivity(AssistantActivity.resume(context)); collapse() }
+        val plus = icon(R.drawable.ic_plus, "More options in the sheet", "rabbit-plus") { openSheet() }
+        shortcuts = buttons(*AssistantActivity.SCREEN_SUGGESTIONS.map { (title, prompt) ->
+            button(title, "rabbit-suggestion", false) { submit(prompt, false) }
+        }.toTypedArray()).apply { tag = "rabbit-suggestions"; visibility = View.GONE }
         bar = LinearLayout(context).apply {
             tag = "rabbit-bar"; orientation = LinearLayout.VERTICAL; visibility = View.GONE
             background = surface(24, translucent = true); elevation = dp(6).toFloat(); setPadding(dp(6), dp(6), dp(6), dp(4))
@@ -233,7 +265,8 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
                 addView(status, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(stop, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
             })
-            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)))
+            addView(shortcuts)
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
             addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 addView(plus, LinearLayout.LayoutParams(dp(40), dp(40)))
@@ -304,7 +337,8 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
     }
 
     private fun stopAll() {
-        conversation = false; ears?.cancel(); listening = false; mouth?.hush()
+        endListening(); mouth?.hush()
+        if (capture.waiting) { cancelCapture(); return }
         if (Hands.active || session?.running == true) Hands.stop() else session?.stop()
         session?.stop()
     }
@@ -435,21 +469,53 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
 
     private fun summon(listen: Boolean) {
         ensure()
+        cancelCapture(); endListening()
         summoned = ScreenContexts.invocation
-        screenPending = true; screenOn = true
+        screenPending = true
+        screenOn = context.getSharedPreferences("surfacelab", 0).getBoolean("assistant_screen", true)
         unlistenScreen?.invoke()
         unlistenScreen = ScreenContexts.listen { if (showing) showScreenChip() }
         showScreenChip()
         expand(content = session?.running == true || ServerJobs.active != null)
         if (!Hands.active && ServerJobs.active == null) status.text = "What should we do?"
         if (listen && context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
-            context.getSharedPreferences("surfacelab", 0).getBoolean("assistant_listen", true)) main.postDelayed({ if (showing && !listening) listen(once = true) }, 250)
+            context.getSharedPreferences("surfacelab", 0).getBoolean("assistant_listen", true)) main.postDelayed(automaticMic, 250)
+    }
+
+    /** Before the first question, take the actual draft and this screen to the sheet. Resuming
+     * the previous agent here would show the wrong app's conversation. */
+    private fun openSheet() {
+        val fresh = screenPending && session?.running != true
+        val share = screenOn && summoned == ScreenContexts.invocation
+        val next = if (fresh) AssistantActivity.fromBar(context, input.text.toString(), share)
+            else AssistantActivity.resume(context)
+        context.startActivity(next)
+        if (fresh) {
+            if (!share) ScreenContexts.clear(summoned)
+            screenPending = false; summoned = -1
+            input.setText(""); showScreenChip()
+        }
+        collapse()
+    }
+
+    private fun hasScreen() = screenPending && screenOn && summoned == ScreenContexts.invocation && !ScreenContexts.current.empty
+
+    private fun updateShortcuts() {
+        val canAsk = hasScreen() && session?.running != true && telling == null
+        shortcuts.visibility = if (canAsk && !listening && !capture.waiting && input.text.isBlank()) View.VISIBLE else View.GONE
+        send.contentDescription = when {
+            listening -> "Finish speaking"
+            input.text.isNotBlank() -> "Send"
+            canAsk -> "Explain screen"
+            else -> "Type a question"
+        }
     }
 
     private fun showScreenChip() {
         if (!showing) return
         val c = ScreenContexts.current
-        screenChip.visibility = if (screenPending && !c.empty) View.VISIBLE else View.GONE
+        screenChip.visibility = if (screenPending && summoned == ScreenContexts.invocation && !c.empty) View.VISIBLE else View.GONE
+        updateShortcuts()
         val app = Hands.screen?.appName(c.app)?.takeIf { it.isNotBlank() } ?: "Screen"
         screenChip.text = if (screenOn) app else "Screen off"
         screenChip.alpha = if (screenOn) 1f else 0.55f
@@ -472,6 +538,7 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
 
     fun collapse() {
         if (!showing) return
+        cancelCapture(); endListening()
         focusable(false)
         form = Form.BUBBLE
         card.visibility = View.GONE; bar.visibility = View.GONE; bubble.visibility = View.VISIBLE
@@ -495,37 +562,66 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
         if (flags == params.flags) return
         params.flags = flags
         panel?.let { runCatching { wm.updateViewLayout(it, params) } }
-        if (on) main.postDelayed({ input.requestFocus(); context.getSystemService(InputMethodManager::class.java)?.showSoftInput(input, 0) }, 120)
+        if (on) main.postDelayed({
+            if (showing && form != Form.BUBBLE && params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0) {
+                input.requestFocus(); context.getSystemService(InputMethodManager::class.java)?.showSoftInput(input, 0)
+            }
+        }, 120)
         else context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(input.windowToken, 0)
     }
 
     // ---------------------------------------------------------------- asking and voice
 
     /** Words from the box or the microphone: the newest instruction while it works, else a new question. */
-    internal fun submit(raw: String, aloud: Boolean) {
+    internal fun submit(raw: String, aloud: Boolean, afterCapture: Boolean = false) {
         val words = raw.trim()
-        if (words.isEmpty()) return
+        if (!showing || words.isEmpty()) return
+        main.removeCallbacks(automaticMic)
+        if (!aloud) endListening()
+        if (telling != null) { input.setText(""); focusable(false); sendToJob(words); return }
+        if (!PhoneAgent.ready(context)) { status.text = "Sign in to OpenRouter in Settings → Phone agent to use the agent."; return }
+        val current = PhoneAgent.current?.takeIf { it.running && !it.stopping }
+        if (current == null && !afterCapture && screenPending && screenOn && summoned == ScreenContexts.invocation && ScreenContexts.pending) {
+            capture.await(summoned) { submit(words, aloud, afterCapture = true) }
+            status.setText(R.string.assistant_reading)
+            stop.visibility = View.VISIBLE; updateShortcuts()
+            return
+        }
         input.setText("")
         focusable(false)
         lastActive = android.os.SystemClock.uptimeMillis()
-        if (telling != null) { sendToJob(words); return }
-        if (!PhoneAgent.ready(context)) { status.text = "Sign in to OpenRouter in Settings → Phone agent to use the agent."; return }
-        val current = PhoneAgent.current?.takeIf { it.running }
         if (current != null) { status.text = "Got it: $words".take(120); Hands.steer(words); return }
         val fresh = screenPending
         val session = PhoneAgent.session(context, fresh = fresh).also { if (it !== session) { this.session?.removeObserver(observer); this.session = it; it.addObserver(observer) } }
-        val screen = ScreenContexts.current.takeIf { screenOn && fresh }
+        val screen = ScreenContexts.current.takeIf { hasScreen() }
         val app = screen?.app?.let { Hands.screen?.appName(it) }.orEmpty()
         settledFor = null
         PhoneAgent.ask(context, session, words, screen = screen, appName = app, aloud = aloud || conversation, firstOfInvocation = fresh)
-        if (fresh) { screenPending = false; showScreenChip(); ScreenContexts.clear() }
+        if (fresh) { screenPending = false; showScreenChip(); ScreenContexts.clear(summoned) }
         expand(content = true)
     }
 
+    private fun cancelCapture() {
+        if (!capture.waiting) return
+        capture.cancel()
+        stop.visibility = View.GONE
+        status.setText(R.string.assistant_cancelled)
+        updateShortcuts()
+    }
+
+    private fun endListening() {
+        main.removeCallbacks(automaticMic)
+        conversation = false
+        if (listening) ears?.cancel()
+        listening = false
+        if (showing) { if (telling == null) input.hint = "Ask Ægentica"; showMic() }
+    }
+
     private fun toggleConversation() {
-        if (conversation) { conversation = false; ears?.cancel(); listening = false; showMic(); return }
-        conversation = true
-        listen(once = false)
+        if (conversation) { endListening(); return }
+        if (listening) { ears?.stop(); return }
+        conversation = input.text.isBlank()
+        listen(once = !conversation)
     }
 
     /** On-device dictation. In a conversation it reopens after each sentence; talking over the voice stops the voice. */
@@ -535,20 +631,38 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
         }
         val e = ears ?: Ears(context).also { ears = it }
         if (!e.available()) { status.text = "Offline speech is not ready on this phone. Type instead."; conversation = false; return }
+        if (capture.waiting) { conversation = false; return }
+        dictationBase = input.text.toString().trimEnd()
         listening = true; showMic()
         input.hint = "Listening…"
         e.listen(
-            onPartial = { heard -> input.setText(heard); if (heard.length > 2) mouth?.hush() },
-            onFinal = { heard -> submit(heard, aloud = true) },
+            onPartial = { heard -> transcript(heard); if (heard.length > 2) mouth?.hush() },
+            onFinal = { heard ->
+                if (dictationBase.isBlank()) {
+                    dictating = true
+                    submit(heard, aloud = true)
+                    dictating = false
+                } else { transcript(heard); conversation = false }
+            },
             onStop = { problem ->
                 listening = false; input.hint = "Ask Ægentica"; showMic()
-                if (problem != null) { status.text = problem.message; conversation = false }
-                else if (conversation && showing && !once) main.postDelayed({ if (conversation && showing && !listening) listen(once = false) }, 250)
+                if (problem != null) { status.text = problem.message; conversation = false; showMic() }
+                else if (conversation && showing && !once) main.postDelayed({
+                    if (conversation && showing && form != Form.BUBBLE && !listening && !capture.waiting) listen(once = false)
+                }, 250)
             })
+    }
+
+    private fun transcript(heard: String) {
+        dictating = true
+        input.setText(if (dictationBase.isBlank()) heard else "$dictationBase $heard")
+        input.setSelection(input.length())
+        dictating = false
     }
 
     private fun showMic() {
         if (!showing) return
+        updateShortcuts()
         mic.imageTintList = ColorStateList.valueOf(ink(if (listening || conversation) R.color.ask_ink else R.color.ask_ink_3))
         mic.background = if (conversation) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ink(R.color.ask_fill)) } else null
         mic.contentDescription = if (conversation) "Listening while it works. Tap to stop listening." else "Talk to Ægentica. Tap to keep talking while it works, hold to say one thing."
@@ -567,7 +681,9 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
     private fun render(session: AgentSession) {
         if (!showing) return
         val view = session.view()
-        val busy = view.busy || Hands.active
+        val busy = view.busy || Hands.active || capture.waiting
+        if (view.busy) { actions.removeAllViews(); settledFor = null }
+        updateShortcuts()
         stop.visibility = if (busy) View.VISIBLE else View.GONE
         bubbleStop.visibility = stop.visibility
         question.text = view.question
@@ -592,6 +708,7 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
             approval != null -> "Waiting for you · ${approval.label}"
             running != null -> running.label
             view.busy -> "Thinking…"
+            view.stopped -> "Stopped."
             view.error != null -> view.error
             view.answer.isNotBlank() -> "Done"
             else -> status.text
@@ -601,17 +718,22 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
         if (!view.busy && settledFor !== session && session.thread.isNotEmpty()) {
             settledFor = session
             showActions(view)
-            if (Hands.active) Hands.end(view.answer.ifBlank { view.error })
-            else if (view.aloud && view.answer.isNotBlank()) speak(view.answer)
+            if (Hands.active) Hands.end(if (view.error != null || view.stopped) null else view.answer)
+            else if (view.aloud && view.answer.isNotBlank() && view.error == null && !view.stopped) speak(view.answer)
         }
     }
 
     private fun showActions(view: AgentView) {
         actions.removeAllViews()
-        if (view.answer.isBlank()) return
+        if (view.error != null || view.stopped || view.answer.isBlank()) {
+            if (input.text.isBlank() && !screenPending) input.setText(view.question)
+            actions.addView(button("Edit question", "rabbit-edit", false) { endListening(); focusable(true) })
+            actions.addView(button("Open in sheet", "rabbit-open-sheet", false) { context.startActivity(AssistantActivity.resume(context)); collapse() })
+            return
+        }
         val plain = Markdown.strip(Prompts.reply(view.answer))
         fun add(drawable: Int, description: String, tagName: String, run: () -> Unit) = actions.addView(icon(drawable, description, tagName) { run() }, LinearLayout.LayoutParams(dp(40), dp(40)))
-        add(R.drawable.ic_copy, "Copy", "rabbit-copy") { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Ægentica", plain)); status.text = "Copied." }
+        add(R.drawable.ic_copy, "Copy", "rabbit-copy") { NativePrivacy.copy(context, "Ægentica", plain); status.setText(R.string.assistant_copied) }
         add(R.drawable.ic_volume, "Read aloud", "rabbit-read") { speak(view.answer) }
         add(R.drawable.ic_arrow_up_right, "Open in the sheet", "rabbit-open-sheet") { context.startActivity(AssistantActivity.resume(context)); collapse() }
         add(R.drawable.ic_close, "Close", "rabbit-dismiss") { hideSoon(0) }
@@ -942,6 +1064,7 @@ class RabbitOverlay(private val context: Context) : HandsOverlay {
     }
 
     override fun close() {
+        capture.cancel()
         PriceVoice.cancel(ears)
         conversation = false; ears?.cancel(); listening = false; mouth?.close(); mouth = null
         ServerJobs.removeObserver(jobWatcher); if (::jobs.isInitialized) jobs.detach(); telling = null; shownInput = null

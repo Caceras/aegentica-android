@@ -2,7 +2,7 @@
 
 > **Everyday workspace update:** [Current behavior and limits](everyday-workspace.md) covers Today · AI · Library, SQLite migration, notes/relations/tables, explicit background reading, calendar/Beeper access and optional connected AI/routines. Earlier foreground-only and preferences-only descriptions below apply to the original chat/Voice path unless updated here.
 
-[Download Nano](https://github.com/Caceras/my-surface-app/releases/download/preview-improve-pixel-assistant/aegentica-ai-nano.apk) · [README](../README.md)
+[Download Nano](https://github.com/Caceras/aegentica-android/releases/download/debug-latest/aegentica-ai-nano.apk) · [README](../README.md)
 
 ## Install
 
@@ -13,6 +13,16 @@ Installation and initial model/language downloads require connectivity. Open Set
 For an update, open the new APK and use Android’s Update action when offered; verify the new version and history. Keep the old app installed until you have a safe export if Android rejects it. Each release states its actual signing mode.
 
 Each new handoff can use a build-specific APK link from its release or CI summary. The usual preview link remains a convenience alias. Verify the version in Settings after installing.
+
+## Use the digital assistant
+
+1. Open **Phone → Digital assistant** and choose **Open settings**. Select **Ægentica AI** as your digital assistant. Android controls whether to share screen text and a screenshot. **Phone → Ask Ægentica** opens a blank sheet immediately if you just want to ask a question.
+2. Invoke the assistant over an app using your usual gesture. Check the source beside the model. Hold the source for a preview, or tap it to exclude the screen and start fresh. The previous request may already have reached the selected provider.
+3. Choose **Explain**, **Summarize** or **Draft a reply**, or type your question. Without a shared screen, **Phone tools** opens timer, alarm, calendar, maps and dialer forms. **New note** and **Transcribe** also work without an AI account.
+4. Tap the mic to speak, or hold and release. A spoken question sends at the end of speech. Speaking into an existing draft adds words for review. Tap the editor to take over. The square beside the mic silences playback without discarding the answer.
+5. Scroll up to review earlier answers. If an answer fails, edit the question, retry or choose **Use Nano** when available. Check previous steps before asking for an action again. The cross clears the conversation. Tap it on an empty sheet or tap outside to dismiss.
+
+**+** opens voice and agent settings. The local model choice lasts for the open sheet. The on-device model needs a supported phone and an initial download. Online agent requests can incur OpenRouter charges. [How screen sharing works](privacy.md) · [Floating bar controls](hands.md)
 
 ## Daily controls
 
@@ -66,6 +76,8 @@ Use **Actions** (the + button in the message box) for a timer, alarm, calendar d
 Headset pause/stop and headphone disconnect stop spoken output. The app never resumes an interrupted answer or microphone automatically in response to these events. Real Bluetooth behavior depends on Android and the output device.
 
 ## Save and restore
+
+Before changing installations, go to **Notes and tasks → More → Export everything** and check the file. The workspace backup excludes recordings, provider keys and preferences. Keep the current installation if you still need recordings stored there. See [workspace backups](everyday-workspace.md).
 
 The app keeps up to 40 completed exchanges in the current conversation. New stores a recent conversation, subject to archive retention limits. History shows dates and previews; searching also matches saved questions, replies, and drafts.
 

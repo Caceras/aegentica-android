@@ -34,7 +34,7 @@
 | `Insights.kt`, `TextDiff.kt` | Reviewed AI entity/task extraction with provenance and undo; verbatim-versus-text word diff |
 | `TranscribeTileService.kt` | Quick Settings entry for Transcribe |
 | `ConnectedAI.kt` | Providers (Gemini, OpenRouter, local), per-host Keystore keys, streaming client, image input, model list and settings |
-| `AssistantService.kt`, `AssistantSessionService.kt`, `AssistantRecognitionService.kt`, `AssistantActivity.kt`, `ScreenContext.kt` | Digital-assistant role, per-invocation session that hands screen text and screenshot to the frosted assistant sheet (a floating translucent window, so Android blurs only what is behind it), in-memory screen context |
+| `AssistantService.kt`, `AssistantSessionService.kt`, `AssistantRecognitionService.kt`, `AssistantActivity.kt`, `ScreenContext.kt` | Digital-assistant role, assistant sheet and floating bar, with screen data held in memory |
 | `AgentVoice.kt`, `AgentService.kt`, `AgentActivity.kt`; `core|nano/…/AgentRoomFactory.kt` | LiveKit agent conversation, token tickets, phone tools and proposals; microphone foreground service; screen; WebRTC seam (none in core, LiveKit in Nano) |
 | `AudioNotes.kt`, `RecordingPlayer.kt`, `GeminiTranscribe.kt`, `AudioShareActivity.kt` | Recorded audio parts per note (ADTS, recovery, deletion) and speaker renaming; sequential playback; Files API + Interactions transcription; audio share target |
 | `MarkdownVault.kt` | One-way Obsidian-compatible Markdown export to a user-chosen folder |
@@ -116,7 +116,11 @@ Transcripts are ordinary notes whose source begins with `Transcript`. `Workspace
 
 ## Assistant and agent boundaries
 
-`AssistantSession` draws no window; it starts `AssistantActivity` above the current app with `startAssistantActivity` and fills `ScreenContexts` as `onHandleAssist` and `onHandleScreenshot` arrive. The panel cancels generation, dictation and speech in `onPause`, and clears the screen context in `onDestroy`.
+The voice interaction session opens the sheet or the optional floating bar. `ScreenContexts` tracks which text and image callbacks Android promised for this invocation. `AssistantCapture` waits up to 1.2 seconds on a quick request. An explicit stop, navigation pause or superseding invocation cancels the send. A plain launcher ASSIST intent opens the sheet without borrowing a previous screen or forwarding extras.
+
+`AssistantActivity` keeps up to six earlier completed exchanges in memory. Nano and the optional connected model get bounded history through `Prompts.conversation`. The online agent maintains its own thread. Switching off the screen clears the sheet thread so old attachments cannot be replayed. A configuration change keeps the draft, cursor, earlier replies and selection handback in the activity’s retained object. Listening and in-flight work stop. Neither an automatic microphone restart nor a request replay occurs on rotation. Dismissal releases the sheet’s screen context.
+
+Online responses need usable text or a tool call. An SSE stream that ends without a finish reason or completion marker fails. Failed and stopped model messages stay out of request history and chat sync. After tool steps a failed turn offers editing without a one-tap repeat of those actions.
 
 LiveKit lives only in the Nano source set (`AgentRoomFactory`), behind the framework-only `AgentRoom` and `AgentRoomListener` seam. Main code holds the conversation, the tools and the UI, and is tested with a fake room. `AgentService` owns the conversation so it survives leaving the screen; it is started only from the visible Agent voice screen, is `START_NOT_STICKY`, and shows a notification with *Stop & save* throughout. Nano ships arm64 only and removes LiveKit's camera permission. JitPack is limited to LiveKit's audio-routing group.
 

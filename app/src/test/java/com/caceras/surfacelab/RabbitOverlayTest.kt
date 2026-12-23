@@ -84,6 +84,23 @@ class RabbitOverlayTest {
         assertTrue("closing drops the summoned screen", ScreenContexts.current.empty)
     }
 
+    @Test fun `opening the sheet carries the unsent draft and the new screen once`() {
+        ScreenContexts.begin(); ScreenContexts.text("notes", "Shared note")
+        overlay.summon(); idle()
+        (find("rabbit-input") as TextView).text = "Help me polish this"
+        find("rabbit-plus")!!.performClick(); idle()
+        val intent = shadowOf(context).nextStartedActivity
+        assertEquals(RabbitOverlay.Form.BUBBLE, overlay.form)
+        assertFalse(intent.extras!!.keySet().any { intent.getStringExtra(it) == "Help me polish this" })
+        val sheet = org.robolectric.Robolectric.buildActivity(AssistantActivity::class.java, intent).setup()
+        val root = sheet.get().window.decorView
+        assertEquals("Help me polish this", root.findViewWithTag<TextView>("assistant-input").text.toString())
+        assertNotNull(root.findViewWithTag<View>("assistant-chat"))
+        assertNull(PhoneAgent.current)
+        sheet.pause().stop().destroy()
+        assertTrue(ScreenContexts.current.empty)
+    }
+
     @Test fun `Stop is on screen while the hands work and stops everything`() {
         overlay.show(); idle()
         Hands.begin(); idle()
@@ -232,5 +249,26 @@ class RabbitOverlayTest {
         waitUntil("the answer") { PhoneAgent.current?.running == false && (find("rabbit-answer") as TextView).text.toString() == "God morgon." }
         val messages = sent.poll()!!.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
         assertTrue(messages.toString().contains("NFC tag"))
+    }
+
+    @Test fun `a screen shortcut in the floating bar waits for both callbacks and sends only once`() {
+        PhoneAgent.keyForTest = "sk-or-test"; PhoneAgent.onlineForTest = true
+        val sent = LinkedBlockingQueue<JSONObject>()
+        ConnectedAI.httpForTest = ConnectedAI.Http { _, _, body, onCall ->
+            onCall(ConnectedAI.Call {}); sent += JSONObject(body.toString(Charsets.UTF_8))
+            val ok = JSONObject().put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", "Here it is."))))
+            ConnectedAI.Response(200, "application/json", ByteArrayInputStream(ok.toString().toByteArray())) {}
+        }
+        ScreenContexts.begin(text = true, image = true)
+        overlay.summon()
+        ScreenContexts.text("notes", "Meeting at 3"); idle()
+        assertEquals(View.VISIBLE, find("rabbit-suggestions")!!.visibility)
+        find("rabbit-suggestion")!!.performClick(); idle()
+        assertNull(PhoneAgent.current)
+        ScreenContexts.screenshot(null); idle()
+        waitUntil("agent") { PhoneAgent.current?.running == false && find("rabbit-copy") != null }
+        assertEquals(1, sent.size)
+        assertTrue(sent.remove().toString().contains("Meeting at 3"))
+        assertEquals(View.GONE, find("rabbit-suggestions")!!.visibility)
     }
 }

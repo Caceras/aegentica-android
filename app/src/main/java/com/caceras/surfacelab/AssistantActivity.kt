@@ -3,8 +3,6 @@ package com.caceras.surfacelab
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -43,7 +41,32 @@ import android.widget.Toast
  * the hands' own checks, and every follow-up is a button the owner presses.
  */
 class AssistantActivity : Activity() {
+    private lateinit var identity: TextView
+    private lateinit var route: TextView
+    private lateinit var close: ImageButton
+    private lateinit var thumbnail: ImageView
     private lateinit var seen: TextView
+    private lateinit var history: LinearLayout
+    private lateinit var feedback: TextView
+    private lateinit var recovery: LinearLayout
+    private lateinit var quiet: ImageButton
+    private val capture = AssistantCapture()
+    private val completed = mutableListOf<Turn>()
+    private var successful = false
+    private var foreground = false
+    private var listening = false
+    private var dictating = false
+    private var micWasOn = false
+    private var pendingMic = false
+    private var audioOn = false
+    private var localOnly = false
+    private val stream by lazy { StreamUpdates { answer.text = Markdown.render(it, dp(18), true) } }
+    private val automaticMic = Runnable {
+        if (foreground && !isFinishing && !listening && !busy() && question.isBlank() && input.text.isBlank() &&
+            (ears ?: Ears(this).also { ears = it }).available()) listen()
+    }
+    private var dictationBase = ""
+    private var renderedSteps = emptyList<AgentStep>()
     private lateinit var chip: LinearLayout
     private lateinit var suggestions: HorizontalScrollView
     private lateinit var chips: LinearLayout
@@ -55,7 +78,7 @@ class AssistantActivity : Activity() {
     private lateinit var plus: ImageButton
     private lateinit var model: ImageButton
     private val sendFill = GradientDrawable().apply { shape = GradientDrawable.OVAL }
-    /** The window background: the frosted sheet itself. */
+    /** The floating window draws the sheet, including the rounded corners. */
     private val sheet = GradientDrawable()
     private lateinit var status: TextView
     private lateinit var answer: TextView
@@ -69,7 +92,6 @@ class AssistantActivity : Activity() {
     private var request = 0
     private var question = ""
     private var reply = ""
-    private var settled = false
     private var invocation = 0
     /** Text selected in another app (the selection menu's "Ægentica"); null for the assistant gesture. */
     private var selection: String? = null
@@ -90,7 +112,7 @@ class AssistantActivity : Activity() {
     private var micDownAt = 0L
     /** The agent started using the hands: the rabbit's bar has the conversation now, so leaving stops nothing. */
     private var handedOver = false
-    private val stepAside: () -> Unit = { if (agentMode && agent?.running == true && !isFinishing) { handedOver = true; finish() } }
+    private val stepAside: () -> Unit = { if (agentMode && agentRunning() && !isFinishing) { handedOver = true; finish() } }
     /** Where "Replace" sends the answer when the sheet was opened from inside the app (the keyboard). */
     private var handback: ((String) -> Unit)? = null
     /** A job handed to the server agent on aegentica.se, shown below the answer. */
@@ -116,14 +138,20 @@ class AssistantActivity : Activity() {
     private fun prefs() = getSharedPreferences("surfacelab", 0)
     /** The owner can leave the screen out of a question with one tap on the context chip. */
     private fun screenOn() = prefs().getBoolean("assistant_screen", true)
+    private fun sharedScreen() = ScreenContexts.current.takeIf { invocation == ScreenContexts.invocation } ?: ScreenContext()
+
     private fun hint() = when {
+        listening -> "Listening…"
+        telling != null -> telling?.second?.let { "Answer: " + it.prompt.oneLine().take(60) } ?: "Tell the job…"
+        agentRunning() -> "Add an instruction"
+        successful -> "Ask a follow-up"
         selection != null -> "Ask about the selection"
-        !ScreenContexts.current.empty && screenOn() -> "Ask about this screen"
+        !sharedScreen().empty && screenOn() -> "Ask about this screen"
         else -> "Ask anything"
     }
-    /** What the next question includes: the selection, or the shared screen unless the owner left it out. */
-    private fun context(): ScreenContext = selection?.let { ScreenContext(source, it, null, true) }
-        ?: ScreenContexts.current.takeIf { screenOn() } ?: ScreenContext()
+
+    private fun context(): ScreenContext = selection?.let { ScreenContext(source, it) }
+        ?: sharedScreen().takeIf { screenOn() } ?: ScreenContext()
 
     private fun press() = ColorStateList.valueOf(ink(R.color.ask_press))
     private fun pill(fill: Int?, radius: Int) = GradientDrawable().apply { fill?.let { setColor(ink(it)) }; cornerRadius = dp(radius).toFloat() }
@@ -155,28 +183,96 @@ class AssistantActivity : Activity() {
         setOnClickListener { run() }
     }
 
+    private fun TextView.singleLine() {
+        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setLineSpacing(0f, 1f)
+    }
+
+    private fun strip(row: View) = HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(row)
+    }
+
+    private fun questionView() = label("", 14f).apply {
+        background = pill(R.color.ask_fill, 18); setTextColor(ink(R.color.ask_ink_2))
+        padDp(13, 8, 13, 8); setTextIsSelectable(true)
+    }
+
+    private fun questionParams() = LinearLayout.LayoutParams(-2, -2).apply {
+        gravity = Gravity.END; marginStart = dp(30); marginEnd = dp(4); topMargin = dp(8); bottomMargin = dp(4)
+    }
+
+    private fun answerView() = label("", 16f).apply {
+        setTextColor(ink(R.color.ask_ink)); setTextIsSelectable(true); setLineSpacing(0f, 1.23f)
+        padDp(2, 7, 8, 2)
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val metrics = resources.displayMetrics
         val width = minOf(metrics.widthPixels - dp(20), dp(680))
-        // The conversation: the question, the streamed answer, then quiet icon actions.
-        asked = label("", 13f).apply { tag = "assistant-question"; maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END; setLineSpacing(0f, 1.1f); setTextColor(ink(R.color.ask_ink_3)) }
-        answer = label("", 15f).apply { tag = "assistant-answer"; setTextColor(ink(R.color.ask_ink)); setTextIsSelectable(true); setLineSpacing(0f, 1.32f); padDp(0, 6, 4, 0) }
-        follows = LinearLayout(this).apply { tag = "assistant-follows"; gravity = Gravity.CENTER_VERTICAL }
-        status = label("", 12f).apply { tag = "assistant-status"; maxLines = 2; setLineSpacing(0f, 1.05f); setTextColor(ink(R.color.ask_ink_4)); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-        actions = LinearLayout(this).apply { tag = "assistant-actions"; gravity = Gravity.CENTER_VERTICAL }
-        val top = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(asked, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(icon(R.drawable.ic_close, "Clear the answer", "assistant-close", 16) { clearThread() }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        // Keep the source and destination visible before the first send and on every follow-up.
+        model = icon(R.drawable.ic_surface, "Model", "assistant-model", 20) { modelTapped() }.apply {
+            imageTintList = ColorStateList.valueOf(ink(R.color.ask_on_ink))
+            background = InsetDrawable(pill(R.color.ask_ink, 18), dp(6))
+            padDp(13, 13, 13, 13)
         }
+        identity = label("Ægentica", 16f).apply {
+            tag = "assistant-signum"; medium(); setTextColor(ink(R.color.ask_ink)); singleLine()
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        route = label("", 12f).apply { tag = "assistant-route"; singleLine(); setTextColor(ink(R.color.ask_ink_3)) }
+        val name = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(identity); addView(route)
+            setOnClickListener { model.performClick() }
+        }
+        thumbnail = ImageView(this).apply {
+            tag = "assistant-thumbnail"; scaleType = ImageView.ScaleType.CENTER_CROP
+            background = pill(R.color.ask_fill, 5); clipToOutline = true
+        }
+        seen = label("", 13f).apply {
+            tag = "assistant-seen"; medium(); singleLine(); setTextColor(ink(R.color.ask_ink_2))
+            maxWidth = (width * 0.22f).toInt()
+        }
+        chip = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; tag = "assistant-screen"; isFocusable = true; buttonSemantics()
+            background = InsetDrawable(RippleDrawable(press(), pill(R.color.ask_fill, 18), null), 0, dp(6), 0, dp(6))
+            padDp(12, 0, 12, 0)
+            addView(thumbnail, LinearLayout.LayoutParams(dp(19), dp(26)).apply { marginEnd = dp(7) })
+            addView(seen, LinearLayout.LayoutParams(-2, -2))
+            setOnClickListener { chipTapped() }
+            setOnLongClickListener { previewContext(); true }
+        }
+        close = icon(R.drawable.ic_close, "Dismiss assistant", "assistant-close", 17) {
+            if (card.visibility == View.VISIBLE || capture.waiting) clearThread() else finish()
+        }
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; padDp(4, 0, 0, 0)
+            addView(model, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(name, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(4); marginEnd = dp(6) })
+            addView(chip, LinearLayout.LayoutParams(-2, dp(48)))
+            addView(close, LinearLayout.LayoutParams(dp(46), dp(48)))
+        }
+
+        history = LinearLayout(this).apply { tag = "assistant-history"; orientation = LinearLayout.VERTICAL }
+        asked = questionView().apply { tag = "assistant-question" }
+        answer = answerView().apply { tag = "assistant-answer" }
+        follows = LinearLayout(this).apply { tag = "assistant-follows"; gravity = Gravity.CENTER_VERTICAL }
+        status = label("", 13f).apply {
+            tag = "assistant-status"; setLineSpacing(0f, 1.08f); setTextColor(ink(R.color.ask_ink_3))
+            padDp(2, 6, 8, 6); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        recovery = LinearLayout(this).apply { tag = "assistant-recovery" }
+        actions = LinearLayout(this).apply { tag = "assistant-actions"; gravity = Gravity.CENTER_VERTICAL }
         steps = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "assistant-steps"; visibility = View.GONE; padDp(0, 4, 4, 2) }
         approvalCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; tag = "assistant-approval"; visibility = View.GONE; padDp(12, 10, 12, 8)
             background = pill(R.color.ask_fill, 18)
         }
-        val body = LinearLayout(this).apply {
+        val threadBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            addView(history, LinearLayout.LayoutParams(-1, -2))
+            addView(asked, questionParams())
             addView(steps, LinearLayout.LayoutParams(-1, -2))
             addView(answer, LinearLayout.LayoutParams(-1, -2))
             addView(approvalCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); marginEnd = dp(10) })
@@ -185,92 +281,97 @@ class AssistantActivity : Activity() {
                 override fun opened() { finish() }
             })
             addView(jobs.view, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); marginEnd = dp(10) })
-            addView(HorizontalScrollView(this@AssistantActivity).apply { isHorizontalScrollBarEnabled = false; addView(follows) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-        }
-        val foot = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(actions, LinearLayout.LayoutParams(-2, -2))
+            addView(status, LinearLayout.LayoutParams(-1, -2))
+            addView(strip(recovery), LinearLayout.LayoutParams(-1, -2))
+            addView(strip(follows), LinearLayout.LayoutParams(-1, -2))
+            addView(strip(actions), LinearLayout.LayoutParams(-1, -2))
         }
         card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; tag = "assistant-card"; visibility = View.GONE; padDp(14, 4, 4, 0)
-            addView(top, LinearLayout.LayoutParams(-1, -2))
-            scroll = CappedScroll(this@AssistantActivity).apply { isVerticalScrollBarEnabled = false; tag = "assistant-scroll"; addView(body) }
+            orientation = LinearLayout.VERTICAL; tag = "assistant-card"; visibility = View.GONE; padDp(12, 0, 8, 0)
+            scroll = CappedScroll(this@AssistantActivity).apply {
+                tag = "assistant-scroll"; addView(threadBody); isVerticalScrollBarEnabled = true
+            }
             addView(scroll, LinearLayout.LayoutParams(-1, -2))
-            addView(foot, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
-            addView(View(this@AssistantActivity).apply { setBackgroundColor(ink(R.color.ask_divider)) }, LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(2); marginEnd = dp(10) })
         }
-        // Suggestions before the first question.
-        chips = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; padDp(4, 0, 4, 0) }
-        suggestions = HorizontalScrollView(this).apply { tag = "assistant-suggestions"; isHorizontalScrollBarEnabled = false; addView(chips) }
-        // The bar: the Æ context chip, the prompt, the microphone and a round send button.
-        val signum = ImageView(this).apply {
-            setImageResource(R.drawable.ic_surface); imageTintList = ColorStateList.valueOf(ink(R.color.ask_on_ink)); contentDescription = null; tag = "assistant-signum"
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ink(R.color.ask_ink)) }; padDp(4, 4, 4, 4)
-        }
-        seen = label("", 13f).apply {
-            tag = "assistant-seen"; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setLineSpacing(0f, 1f); setTextColor(ink(R.color.ask_ink_2))
-            maxWidth = (width * 0.4f).toInt()
-        }
-        chip = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; tag = "assistant-screen"; isClickable = true; isFocusable = true; buttonSemantics()
-            background = InsetDrawable(RippleDrawable(press(), pill(R.color.ask_fill, 18), null), 0, dp(8), 0, dp(8)); padDp(5, 0, 12, 0)
-            addView(signum, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(7) })
-            addView(seen, LinearLayout.LayoutParams(-2, -2))
-            setOnClickListener { chipTapped() }
+        chips = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; padDp(6, 0, 6, 0) }
+        suggestions = strip(chips).apply { tag = "assistant-suggestions" }
+        feedback = label("", 14f).apply {
+            tag = "assistant-feedback"; visibility = View.GONE; padDp(12, 6, 12, 6)
+            setTextColor(ink(R.color.ask_ink_2)); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         input = EditText(this).apply {
-            tag = "assistant-input"; textSize = 16f; background = null; isSingleLine = true
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or android.text.InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
-            setTextColor(ink(R.color.ask_ink)); setHintTextColor(ink(R.color.ask_ink_3)); padDp(14, 0, 8, 0)
-            imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_SEND) { ask(text.toString(), false); true } else false }
-            afterChange { updateSend(); showSuggestions() }
-            // Starting to type ends listening, so dictation never overwrites typed words.
-            setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN && hint == "Listening…") ears?.cancel(); false }
+            tag = "assistant-input"; textSize = 16f; background = null; gravity = Gravity.CENTER_VERTICAL
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                android.text.InputType.TYPE_TEXT_FLAG_AUTO_CORRECT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 1; maxLines = 3; minHeight = dp(52); isSaveEnabled = false
+            setTextColor(ink(R.color.ask_ink)); setHintTextColor(ink(R.color.ask_ink_3)); padDp(0, 12, 4, 12)
+            imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setOnEditorActionListener { _, action, event ->
+                val enter = event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER && !event.isShiftPressed
+                if (action != EditorInfo.IME_ACTION_SEND && !enter) false else {
+                    if (event == null || event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled) {
+                        if (!capture.waiting && (brain == null || input.text.isNotBlank())) ask(text.toString(), false)
+                    }
+                    true
+                }
+            }
+            afterChange {
+                if (!dictating && listening) cancelListening()
+                if (capture.waiting) capture.cancel()
+                if (it.isNotBlank()) main.removeCallbacks(automaticMic)
+                updateSend(); showSuggestions()
+            }
+            setOnTouchListener { _, e ->
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    main.removeCallbacks(automaticMic)
+                    if (listening) cancelListening()
+                }
+                false
+            }
         }
-        mic = icon(R.drawable.ic_mic_line, "Speak your question. Hold to talk, let go to send.", "assistant-mic", 20) { toggleListen() }.apply {
-            imageTintList = ColorStateList.valueOf(ink(R.color.ask_ink_2))
-            // Hold to talk: listening starts on touch and the words go when the finger lifts. A quick
-            // tap listens until you pause, as before.
+        mic = icon(R.drawable.ic_mic_line, "Speak your question", "assistant-mic", 22) { toggleListen() }.apply {
+            imageTintList = ColorStateList.valueOf(ink(R.color.ask_ink))
+            padDp(13, 13, 13, 13)
             setOnTouchListener { v, e ->
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { micDownAt = android.os.SystemClock.uptimeMillis(); v.isPressed = true; if (input.hint != "Listening…") listen(); true }
-                    MotionEvent.ACTION_UP -> { v.isPressed = false; if (android.os.SystemClock.uptimeMillis() - micDownAt >= HOLD_MS) ears?.stop(); true }
-                    MotionEvent.ACTION_CANCEL -> { v.isPressed = false; true }
-                    else -> true
+                    MotionEvent.ACTION_DOWN -> {
+                        micDownAt = android.os.SystemClock.uptimeMillis()
+                        v.isPressed = true; micWasOn = listening
+                        if (!micWasOn) listen()
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        v.isPressed = false
+                        if (micWasOn || android.os.SystemClock.uptimeMillis() - micDownAt >= HOLD_MS) finishListening()
+                    }
+                    MotionEvent.ACTION_CANCEL -> { v.isPressed = false; cancelListening() }
                 }
+                true
             }
         }
         send = ImageButton(this).apply {
             tag = "assistant-ask"; contentDescription = "Ask"; scaleType = ImageView.ScaleType.FIT_CENTER
-            // A 36dp circle centred in a 44dp touch target.
-            background = InsetDrawable(RippleDrawable(press(), sendFill, null), dp(4), dp(4), dp(4), dp(4))
+            background = InsetDrawable(RippleDrawable(press(), sendFill, null), dp(5))
             setOnClickListener {
                 when {
-                    // Words typed while the agent works steer it; the round button stops it.
-                    agent?.running == true && input.text.isNotBlank() -> ask(input.text.toString(), false)
-                    busy() -> { stop(); status.text = "Stopped." }
+                    listening -> finishListening()
+                    agentRunning() && input.text.isNotBlank() -> ask(input.text.toString(), false)
+                    busy() -> interruptAnswer()
+                    input.text.isBlank() && (question.isNotBlank() || context().empty && !waitingForScreen()) -> focusEditor()
                     else -> ask(input.text.toString(), false)
                 }
             }
         }
-        plus = icon(R.drawable.ic_plus, "More: the screen, models and phone tools", "assistant-plus", 18) { morePanel() }
-        model = icon(R.drawable.ic_surface, "Model", "assistant-model", 18) { modelTapped() }
-        // aegentica.se's composer shape: the message on top, then + and the screen on the left and
-        // the model, microphone and send on the right.
+        plus = icon(R.drawable.ic_plus, "More options", "assistant-plus", 18) { morePanel() }
+        quiet = icon(R.drawable.ic_mute, "Stop reading aloud", "assistant-quiet", 19) { silence() }.apply { visibility = View.GONE }
         val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; tag = "assistant-bar"
-            addView(input, LinearLayout.LayoutParams(-1, dp(48)))
-            addView(LinearLayout(this@AssistantActivity).apply {
-                gravity = Gravity.CENTER_VERTICAL; padDp(2, 0, 0, 2)
-                addView(plus, LinearLayout.LayoutParams(dp(40), dp(40)))
-                addView(chip, LinearLayout.LayoutParams(-2, dp(44)))
-                addView(View(this@AssistantActivity), LinearLayout.LayoutParams(0, 1, 1f))
-                addView(model, LinearLayout.LayoutParams(dp(40), dp(40)))
-                addView(mic, LinearLayout.LayoutParams(dp(40), dp(40)))
-                addView(send, LinearLayout.LayoutParams(dp(44), dp(44)))
-            }, LinearLayout.LayoutParams(-1, -2))
+            tag = "assistant-bar"; gravity = Gravity.CENTER_VERTICAL
+            background = pill(R.color.ask_fill, 26)
+            padDp(2, 0, 2, 0)
+            addView(plus, LinearLayout.LayoutParams(dp(44), dp(48)))
+            addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(quiet, LinearLayout.LayoutParams(dp(44), dp(48)))
+            addView(mic, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(send, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         // The browser: page chips, open outside, close; the page itself below.
         browserTabs = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -286,16 +387,20 @@ class AssistantActivity : Activity() {
             addView(browserFrame, LinearLayout.LayoutParams(-1, minOf((metrics.heightPixels * 0.4f).toInt(), dp(420))).apply { marginEnd = dp(6) })
         }
         val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; tag = "assistant-sheet"; padDp(4, 6, 4, 4)
+            orientation = LinearLayout.VERTICAL; tag = "assistant-sheet"; padDp(6, 6, 6, 8)
+            addView(header, LinearLayout.LayoutParams(-1, -2))
             addView(browserBox, LinearLayout.LayoutParams(-1, -2))
-            addView(card, LinearLayout.LayoutParams(-1, -2))
+            // Let the thread give up room first when the IME leaves a short window.
+            addView(card, LinearLayout.LayoutParams(-1, -2, 1f))
             addView(suggestions, LinearLayout.LayoutParams(-1, -2))
-            addView(bar, LinearLayout.LayoutParams(-1, -2))
+            addView(feedback, LinearLayout.LayoutParams(-1, -2))
+            addView(bar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5); marginStart = dp(2); marginEnd = dp(2) })
         }
         setContentView(root)
         // One floating sheet near the bottom, above the navigation bar and the keyboard.
         sheet.cornerRadius = dp(28).toFloat(); sheet.setStroke(dp(1), ink(R.color.ask_edge))
         window.setBackgroundDrawable(sheet)
+        window.setElevation(dp(14).toFloat())
         window.setLayout(width, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
         window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
         window.attributes = window.attributes.apply {
@@ -312,11 +417,16 @@ class AssistantActivity : Activity() {
         setFinishOnTouchOutside(true)
         surface()
         root.post { root.arrive() }
-        unlisten = ScreenContexts.listen { showContext() }
+        unlisten = ScreenContexts.listen {
+            if (invocation >= 0 && invocation != ScreenContexts.invocation) {
+                cancelListening(); capture.cancel()
+            }
+            showContext()
+        }
         Hands.onActive = stepAside
         ServerJobs.addObserver(jobWatcher)
         SheetBrowser.listener = browserWatcher
-        start(intent)
+        start(intent, lastNonConfigurationInstance as? Retained, recreated = state != null)
         renderBrowser()
     }
 
@@ -363,7 +473,7 @@ class AssistantActivity : Activity() {
         getSystemService(InputMethodManager::class.java)?.showSoftInput(input, 0)
     }
 
-    private fun endTelling() { telling = null; if (input.hint != "Listening…") input.hint = hint() }
+    private fun endTelling() { telling = null; input.hint = hint() }
 
     /** Words for the job: an answer to its open question, else its newest instruction. */
     private fun sendToJob(raw: String): Boolean {
@@ -383,37 +493,92 @@ class AssistantActivity : Activity() {
         PriceVoice.ask(this, job, priced, voice, e) { line -> if (!isFinishing) status.text = line }
     }
 
-    private fun busy() = brain != null || agent?.running == true
+    private fun waitingForScreen() = invocation == ScreenContexts.invocation && screenOn() && ScreenContexts.pending
+    private fun agentRunning() = agent?.let { it.running && !it.stopping } == true
+    private fun busy() = capture.waiting || brain != null || agentRunning()
 
     private fun updateSend() {
-        val steering = agent?.running == true && input.text.isNotBlank()
-        val busy = busy() && !steering
-        val filled = busy || input.text.isNotBlank()
-        send.setImageResource(if (busy) R.drawable.ic_stop else R.drawable.ic_arrow_up)
-        send.imageTintList = ColorStateList.valueOf(ink(if (filled) R.color.ask_on_ink else R.color.ask_ink_4))
+        val steering = agentRunning() && input.text.isNotBlank()
+        val stopping = busy() && !steering && !listening
+        val hasScreen = question.isEmpty() && !context().empty
+        val filled = stopping || listening || input.text.isNotBlank() || hasScreen
+        send.setImageResource(if (stopping || listening) R.drawable.ic_stop else R.drawable.ic_arrow_up)
+        send.imageTintList = ColorStateList.valueOf(ink(if (filled) R.color.ask_on_ink else R.color.ask_ink_3))
         sendFill.setColor(ink(if (filled) R.color.ask_ink else R.color.ask_fill))
-        // The arrow draws at 18dp, the stop square at 12dp.
-        if (busy) send.padDp(10, 10, 10, 10) else send.padDp(13, 13, 13, 13)
-        send.contentDescription = if (busy) "Stop" else if (steering) "Tell the agent" else "Ask"
+        val pad = if (stopping || listening) 10 else 14
+        send.padDp(pad, pad, pad, pad)
+        send.contentDescription = when {
+            listening -> "Finish speaking"
+            stopping -> "Stop"
+            steering -> "Tell the agent"
+            input.text.isBlank() && hasScreen -> if (selection != null) "Explain selection" else "Explain screen"
+            input.text.isBlank() -> "Type a question"
+            else -> "Ask"
+        }
+        close.contentDescription = if (card.visibility == View.VISIBLE || capture.waiting) "Clear the conversation" else "Dismiss assistant"
+        identity.text = when {
+            listening -> "Listening…"
+            capture.waiting -> "Reading…"
+            audioOn && mouth?.speaking() == true -> "Speaking…"
+            busy() -> "Working…"
+            else -> "Ægentica"
+        }
+        input.hint = hint()
     }
 
     private fun showSuggestions() {
-        chips.removeAllViews()
-        val visible = question.isEmpty() && input.text.isBlank()
+        val visible = card.visibility != View.VISIBLE && !capture.waiting && input.text.isBlank() && !listening
         suggestions.visibility = if (visible) View.VISIBLE else View.GONE
         if (!visible) return
-        fun add(view: View) = chips.addView(view, LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(6) })
+        chips.removeAllViews()
+        fun add(view: View) = chips.addView(view, LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(6) })
         val picked = selection
-        // Without an OpenRouter key the sheet answers with Gemini Nano; one tap signs in to the full agent.
-        if (PhoneAgent.enabled(this) && PhoneAgent.key(this) == null) add(chipView("Sign in to OpenRouter", "assistant-sign-in", R.drawable.ic_arrow_up_right) {
-            OpenRouterSignIn.start(this); finish()
-        }.apply { contentDescription = "Sign in to OpenRouter to use the full agent. Until then Gemini Nano answers on this phone." })
-        if (!context().empty) add(chipView("Chat about this", "assistant-chat", R.drawable.ic_compose) { chatAbout() }.apply {
-            contentDescription = "Chat about this on aegentica.se: a new chat opens with the " + (if (picked != null) "selection" else "screen") + " in the message box"
-        })
-        if (picked == null) { SUGGESTIONS.forEach { s -> add(chipView(s, null) { input.setText(s); ask(s, false) }) }; return }
-        SELECTION_SUGGESTIONS.forEach { (title, request) -> add(chipView(title, null) { ask(request, false, shown = title) }) }
-        add(chipView("Listen", "assistant-listen", R.drawable.ic_volume) { ReadingService.start(this, picked); finish() })
+        if (!context().empty) {
+            val choices = if (picked == null) SCREEN_SUGGESTIONS else SELECTION_SUGGESTIONS
+            choices.forEach { (title, prompt) ->
+                add(chipView(title, "assistant-suggestion", when (title) {
+                    "Summarize" -> R.drawable.ic_nav_notes
+                    "Draft a reply", "Improve" -> R.drawable.ic_compose
+                    else -> R.drawable.ic_sparkle
+                }) { ask(prompt, false, shown = title) })
+            }
+            if (picked != null) add(chipView("Listen", "assistant-listen", R.drawable.ic_volume) { ReadingService.start(this, picked); finish() })
+            add(chipView("Chat about this", "assistant-chat", R.drawable.ic_arrow_up_right) { chatAbout() }.apply {
+                contentDescription = "Open a draft on aegentica.se with the " + if (picked != null) "selection" else "screen"
+            })
+        } else if (!waitingForScreen()) {
+            add(chipView("Phone tools", "assistant-tools", R.drawable.ic_tune) { phoneTools() })
+            add(chipView("New note", "assistant-note", R.drawable.ic_compose) {
+                open(WorkspaceActivity.intent(this).putExtra("capture", true))
+            })
+            add(chipView("Transcribe", "assistant-transcribe", R.drawable.ic_waves) { open(TranscribeActivity.intent(this)) })
+        }
+        if (PhoneAgent.enabled(this) && PhoneAgent.key(this) == null) {
+            add(chipView("Sign in to OpenRouter", "assistant-sign-in", R.drawable.ic_arrow_up_right) {
+                OpenRouterSignIn.start(this); finish()
+            })
+        }
+    }
+
+    private fun phoneTools() {
+        main.removeCallbacks(automaticMic)
+        cancelListening(); silence()
+        NativeActions.show(this, input.text.toString())
+    }
+
+    private fun previewContext() {
+        val screen = context()
+        if (screen.empty) return
+        cancelListening()
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; padDp(20, 8, 20, 8)
+            screen.screenshot?.let { image ->
+                addView(ImageView(context).apply { setImageBitmap(image); adjustViewBounds = true; maxHeight = dp(320) })
+            }
+            if (screen.text.isNotBlank()) addView(label(screen.text, 15f).apply { setTextIsSelectable(true); padDp(0, 8, 0, 0) })
+        }
+        AlertDialog.Builder(this).setTitle(if (selection != null) "Selected text" else "Shared screen")
+            .setView(ScrollView(this).apply { addView(content) }).setPositiveButton("Done", null).showProtected(this)
     }
 
     /** The cross ends the current question and returns to the suggestions. */
@@ -423,68 +588,127 @@ class AssistantActivity : Activity() {
         jobs.show(null); endTelling(); SheetBrowser.closeAll()
         // A new conversation next time: the agent forgets this one.
         agent?.listener = null; agent = null; agentScreenSent = false; agentMode = false
-        question = ""; reply = ""; answer.text = ""; asked.text = ""; status.text = ""; actions.removeAllViews(); follows.removeAllViews()
+        completed.clear(); history.removeAllViews(); successful = false
+        question = ""; reply = ""; answer.text = ""; asked.text = ""; status.text = ""
+        feedback.visibility = View.GONE; recovery.removeAllViews(); actions.removeAllViews(); follows.removeAllViews()
+        renderedSteps = emptyList()
         steps.removeAllViews(); steps.visibility = View.GONE; approvalCard.visibility = View.GONE; scroll.reset()
-        card.visibility = View.GONE; showSuggestions()
+        card.visibility = View.GONE; showContext()
     }
 
     private fun chipTapped() {
-        if (selection != null) return
-        val c = ScreenContexts.current
-        if (c.empty) { if (settled) setup(this); return }
-        prefs().edit().putBoolean("assistant_screen", !screenOn()).apply()
+        if (selection != null) { previewContext(); return }
+        if (sharedScreen().empty) { if (!waitingForScreen()) { cancelListening(); setup(this) }; return }
+        val on = !screenOn()
+        // The agent replays prior messages on every request. Leaving out the screen must also
+        // leave out the screenshot in the first message and any answers derived from it.
+        if (!on && (question.isNotBlank() || capture.waiting)) clearThread()
+        prefs().edit().putBoolean("assistant_screen", on).apply()
         showContext()
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); stop(); start(intent) }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        stop()
+        agent?.let { Backend.saveConversation(applicationContext, it) }
+        if (intent.action == Intent.ACTION_PROCESS_TEXT || intent.getBooleanExtra(DIRECT, false)) ScreenContexts.clear(invocation)
+        setIntent(intent)
+        start(intent)
+    }
 
-    private fun start(intent: Intent?) {
+    /** Rotation keeps words in memory. Screen data and drafts never go in the saved-state bundle. */
+    private data class Retained(
+        val owner: Int, val draft: String, val cursor: Int, val question: String, val shown: String,
+        val answer: String, val successful: Boolean, val history: List<Turn>, val agent: AgentSession?,
+        val screenSent: Boolean, val handback: ((String) -> Unit)?, val editable: Boolean, val local: Boolean,
+    )
+
+    override fun onRetainNonConfigurationInstance(): Any = Retained(
+        invocation, input.text.toString(), input.selectionStart, question, asked.text.toString(), reply,
+        successful, completed.toList(), agent, agentScreenSent, handback, editable, localOnly,
+    )
+
+    private fun start(intent: Intent?, restored: Retained? = null, recreated: Boolean = false) {
+        main.removeCallbacks(automaticMic)
+        pendingMic = false
+        localOnly = restored?.local == true
+        completed.clear(); history.removeAllViews(); recovery.removeAllViews()
+        feedback.visibility = View.GONE; successful = false
         selection = intent?.takeIf { it.action == Intent.ACTION_PROCESS_TEXT }
             ?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.take(ScreenContexts.MAX_TEXT)
         editable = selection != null && intent?.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false) == false
         source = intent?.getStringExtra(SOURCE_APP)?.takeIf { it.isNotBlank() } ?: callingPackage ?: referrer?.host.orEmpty()
         handback = intent?.getStringExtra(HANDBACK)?.let { takeHandback(it) }
         // A selection is not a screen invocation: closing must not clear a shared screen.
-        invocation = if (selection != null) -1 else ScreenContexts.invocation
-        settled = selection != null || intent?.getBooleanExtra(DIRECT, false) == true
-        if (!settled) main.postDelayed({ settled = true; showContext() }, 2500)
+        val internal = intent?.component?.className == AssistantActivity::class.java.name
+        val direct = !internal || intent?.getBooleanExtra(DIRECT, false) == true
+        invocation = restored?.owner ?: if (selection != null || direct || intent?.action == Intent.ACTION_PROCESS_TEXT) -1 else ScreenContexts.invocation
         question = ""; reply = ""; answer.text = ""; asked.text = ""; status.text = ""; actions.removeAllViews(); follows.removeAllViews(); input.setText("")
         agent?.listener = null; agent = null; agentScreenSent = false; agentMode = false
-        if (::steps.isInitialized) { steps.removeAllViews(); steps.visibility = View.GONE; approvalCard.visibility = View.GONE; scroll.reset() }
+        renderedSteps = emptyList()
+        steps.removeAllViews(); steps.visibility = View.GONE; approvalCard.visibility = View.GONE; scroll.reset()
         card.visibility = View.GONE
         endTelling()
-        val job = intent?.getStringExtra(JOB)?.let { ServerJobs.jobs[it] }
+        val job = intent?.takeIf { internal }?.getStringExtra(JOB)?.let { ServerJobs.jobs[it] }
         jobs.show(job)
         showContext()
+        if (restored != null) {
+            handback = restored.handback; editable = restored.editable
+            agent = restored.agent; agentScreenSent = restored.screenSent; agentMode = agent != null
+            agentSettled = true
+            agent?.listener = { if (foreground && agent === it) renderAgent(it) }
+            completed.addAll(restored.history)
+            question = restored.question; asked.text = restored.shown
+            reply = restored.answer; successful = restored.successful
+            input.setText(restored.draft); input.setSelection(restored.cursor.coerceIn(0, input.length()))
+            if (question.isNotBlank()) {
+                card.visibility = View.VISIBLE; renderHistory()
+                answer.text = Markdown.render(reply, dp(18))
+                if (successful) { status.text = modelLabel(); showActions() }
+                else recover("Paused. Review your question before sending again.")
+            } else if (job != null) card.visibility = View.VISIBLE
+            showContext()
+            return
+        }
         if (job != null) { card.visibility = View.VISIBLE; if (PhoneAgent.current == null) { asked.text = job.title.ifBlank { "A job on aegentica.se" }; showSuggestions(); return } }
         // Opened from the rabbit's "Open the answer": the same conversation, in the sheet.
-        if (intent?.getBooleanExtra(RESUME, false) == true || job != null) PhoneAgent.current?.let { session ->
-            agent = session; agentMode = true; agentScreenSent = true; agentSettled = session.running
+        if (internal && (intent?.getBooleanExtra(RESUME, false) == true || job != null)) PhoneAgent.current?.let { session ->
+            agent = session; agentMode = true; agentScreenSent = true; agentSettled = false
             // Continued from the keyboard: the answer can go back into the field it came from.
             if (handback != null) editable = true
-            session.listener = { if (!isFinishing && agent === it) renderAgent(it) }
+            session.listener = { if (foreground && !isFinishing && agent === it) renderAgent(it) }
             question = session.view().question; asked.text = question
             card.visibility = View.VISIBLE; showSuggestions(); renderAgent(session)
-            if (!session.running && reply.isNotBlank()) showActions()
             return
         }
         // A request the owner already made (the keyboard's genie, a door with words): the genie starts on it at once.
+        if (recreated || !internal) return
+        intent?.getStringExtra(BAR_DRAFT)?.let { token ->
+            val draft = barDraft?.takeIf { it.first == token }?.second.orEmpty()
+            barDraft = null
+            input.setText(draft); input.setSelection(input.length())
+            return
+        }
+        // Only the private activity entry can carry an instruction. The public selection alias
+        // provides data, never a request to execute.
         intent?.getStringExtra(Genie.EXTRA_REQUEST)?.trim()?.takeIf { it.isNotEmpty() }?.let { request ->
             intent.removeExtra(Genie.EXTRA_REQUEST)
-            main.post { if (!isFinishing && question.isEmpty()) { input.setText(request); ask(request, false) } }
+            val token = this.request
+            main.post { if (foreground && !isFinishing && token == this.request && question.isEmpty()) { input.setText(request); ask(request, false) } }
             return
         }
         // Voice first: a fresh assistant invocation starts listening when the microphone is already allowed.
-        if (selection == null && intent?.getBooleanExtra(DIRECT, false) != true && prefs().getBoolean("assistant_listen", true) &&
+        if (invocation >= 0 && prefs().getBoolean("assistant_listen", true) &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-            main.postDelayed({ if (!isFinishing && question.isEmpty() && input.text.isBlank() && (ears ?: Ears(this).also { ears = it }).available()) listen() }, 350)
+            main.postDelayed(automaticMic, 300)
     }
 
     /** Who answers, in the status line. A Nano answer while the agent is set up says it is the offline stand-in. */
     private fun modelLabel(): String = when {
+        localOnly -> "Gemini Nano · on this phone"
         agentMode -> PhoneAgent.label(this)
-        ConnectedAI.forVoice(this) -> ConnectedAI.label(this)
         PhoneAgent.ready(this) -> "Offline · Gemini Nano on this phone"
+        ConnectedAI.forVoice(this) -> ConnectedAI.label(this)
         else -> "Gemini Nano · on this phone"
     }
 
@@ -494,33 +718,35 @@ class AssistantActivity : Activity() {
 
     /** The chip says what the next question will include. */
     private fun showContext() {
+        val c = sharedScreen()
+        val photo = c.screenshot.takeIf { screenOn() && selection == null }
+        thumbnail.setImageBitmap(photo)
+        thumbnail.visibility = if (photo == null) View.GONE else View.VISIBLE
+        chip.padDp(if (photo == null) 12 else 6, 0, 12, 0)
+        showModel()
         if (selection != null) {
             seen.text = "Selection"
             chip.contentDescription = "Including the text you selected" + appName(source).let { if (it.isBlank()) "" else " in $it" }
             chip.alpha = 1f
-            if (input.hint != "Listening…") input.hint = hint()
             updateSend(); showSuggestions()
             return
         }
-        val c = ScreenContexts.current
         val on = screenOn()
         val app = appName(c.app).ifBlank { "Screen" }
         seen.text = when {
             !c.empty && on -> app
             !c.empty -> "Screen off"
-            !settled -> "Reading…"
+            waitingForScreen() -> "Reading…"
             else -> "No screen"
         }
         chip.contentDescription = when {
-            !c.empty && on -> "Including $app: " + listOfNotNull("screenshot".takeIf { c.screenshot != null }, "screen text".takeIf { c.text.isNotBlank() }).joinToString(" and ") + ". Tap to leave the screen out."
+            !c.empty && on -> "Including $app: " + listOfNotNull("screenshot".takeIf { c.screenshot != null }, "screen text".takeIf { c.text.isNotBlank() }).joinToString(" and ") + ". Hold to preview. Tap to start fresh without this screen."
             !c.empty -> "The screen is left out. Tap to include it."
-            !settled -> "Reading the screen"
+            waitingForScreen() -> "Reading the screen"
             intent?.getBooleanExtra(DIRECT, false) == true -> "No screen shared. Tap to set up the assistant gesture."
             else -> "Android shared nothing from this screen. Tap for assistant settings."
         }
         chip.alpha = if (!c.empty && !on) 0.55f else 1f
-        showModel()
-        if (input.hint != "Listening…") input.hint = hint()
         updateSend(); showSuggestions()
     }
 
@@ -528,59 +754,158 @@ class AssistantActivity : Activity() {
      * A question goes to the phone agent when it is set up and online; words sent while it works
      * steer it. Otherwise Nano (or the connected model after its opt-in) answers, labelled.
      */
-    private fun ask(raw: String, aloud: Boolean, shown: String? = null) {
+    private fun ask(raw: String, aloud: Boolean, shown: String? = null, afterCapture: Boolean = false) {
+        if (isFinishing || !foreground) return
+        main.removeCallbacks(automaticMic)
+        cancelListening()
         if (telling != null && sendToJob(raw)) return
         voiceFirst = aloud
-        if (agent?.running == true) { steer(raw, aloud); return }
-        if (PhoneAgent.ready(this) && PhoneAgent.online(this)) { askAgent(raw, aloud, shown); return }
-        askBrain(raw, aloud, shown)
+        if (agentRunning()) { steer(raw, aloud); return }
+        if (raw.isBlank() && question.isNotEmpty()) { focusEditor(); return }
+        if (!afterCapture && waitingForScreen() && !agentScreenSent) {
+            hideKeyboard()
+            capture.await(invocation) { ask(raw, aloud, shown, afterCapture = true) }
+            updateSend(); showSuggestions()
+            return
+        }
+        val screen = context()
+        val words = raw.trim().ifEmpty {
+            when {
+                screen.empty -> {
+                    inform("No screen was shared. Type a question or tap the screen control for setup.")
+                    focusEditor(); updateSend(); showSuggestions()
+                    return
+                }
+                selection != null -> "Explain this."
+                else -> "Explain what is on this screen."
+            }
+        }
+        stop()
+        if (successful) {
+            completed.add(Turn(question, reply))
+            if (completed.size > 6) completed.removeAt(0)
+            renderHistory()
+        }
+        successful = false
+        question = words; reply = ""; asked.text = shown ?: question
+        answer.text = ""; actions.removeAllViews(); follows.removeAllViews(); recovery.removeAllViews()
+        renderedSteps = emptyList()
+        steps.removeAllViews(); steps.visibility = View.GONE; approvalCard.visibility = View.GONE
+        feedback.visibility = View.GONE; card.visibility = View.VISIBLE
+        scroll.reset(); scroll.reveal(asked)
+        input.setText(""); hideKeyboard()
+        showModel()
+        if (!localOnly && PhoneAgent.ready(this) && PhoneAgent.online(this)) askAgent(screen, aloud)
+        else askBrain(aloud)
+        showSuggestions(); updateSend()
     }
 
-    private fun askBrain(raw: String, aloud: Boolean, shown: String? = null) {
+    private fun renderHistory() {
+        history.removeAllViews()
+        completed.forEach { turn ->
+            history.addView(questionView().apply { text = turn.you }, questionParams())
+            history.addView(answerView().apply { text = Markdown.render(turn.reply, dp(18)) })
+        }
+        scroll.reveal(asked)
+    }
+
+    private fun askBrain(aloud: Boolean) {
         agentMode = false
         val screen = context()
-        val question = raw.trim().ifEmpty { if (screen.empty) { toast("Type or speak a question."); return } else if (selection != null) "Explain this." else "Explain what is on this screen." }
-        stop()
-        val chosen = ConnectedAI.assistantBrain(this)
+        val chosen = if (localOnly || PhoneAgent.ready(this)) Brains.get() else ConnectedAI.assistantBrain(this)
         brain = chosen
         val connected = chosen === ConnectedAI.brain
         val text = screen.text.take(if (connected) ScreenContexts.MAX_TEXT else ScreenContexts.NANO_TEXT)
         val image = screen.screenshot?.takeIf { chosen.seesImages(this) }
         val token = ++request
-        this.question = question; reply = ""; answer.text = ""; actions.removeAllViews(); follows.removeAllViews()
-        asked.text = shown ?: question; input.setText("")
-        card.visibility = View.VISIBLE; showSuggestions(); updateSend()
+        val prompt = Prompts.conversation(completed, question)
+        updateSend()
         status.text = (if (screen.empty) "Thinking" else if (selection != null) "Reading the selection" else "Reading the screen") + " · " + modelLabel() + if (image != null) " · sees the screenshot" else ""
-        val voice = if (aloud) (mouth ?: Mouth(this).also { mouth = it }).apply { begin(Ears(this@AssistantActivity).locale()) } else null
+        val voice = if (aloud) speak() else null
         val partial = { p: String ->
-            if (token == request && !isFinishing) {
-                reply = Prompts.reply(p); answer.text = Markdown.render(reply, dp(18), true); status.text = modelLabel()
+            if (token == request && foreground && !isFinishing) {
+                reply = Prompts.reply(p); stream.offer(reply); status.text = modelLabel()
                 voice?.follow(Markdown.strip(reply, streaming = true))
             }
         }
         val done = { r: BrainResult ->
-            if (token == request && !isFinishing) {
-                brain = null; updateSend()
-                if (r.ok) {
-                    reply = Prompts.reply(r.text); answer.text = Markdown.render(reply, dp(18))
-                    status.text = modelLabel()
+            if (token == request && foreground && !isFinishing) {
+                request++
+                brain = null; stream.cancel()
+                val result = Prompts.reply(r.text)
+                if (r.ok && result.isNotBlank() && !Prompts.isEcho(result, Task.ASSIST)) {
+                    reply = result; answer.text = Markdown.render(reply, dp(18))
+                    status.text = r.note ?: modelLabel()
                     voice?.finish(Markdown.strip(reply))
-                    showActions()
-                } else {
-                    status.text = r.note ?: "No answer. Try again."
-                    voice?.hush()
-                }
+                    complete()
+                } else recover(r.note ?: "No usable answer. Check your question and try again.")
             }
         }
-        if (image != null) chosen.look(this, Task.ASSIST, text, question, image, partial, done)
-        else chosen.run(this, Task.ASSIST, text, question, partial, done)
+        try {
+            if (image != null) chosen.look(this, Task.ASSIST, text, prompt, image, partial, done)
+            else chosen.run(this, Task.ASSIST, text, prompt, partial, done)
+        } catch (_: Exception) {
+            done(BrainResult.failure("Couldn’t start the model. Check its setup and try again."))
+        }
+    }
+
+    private fun complete() {
+        successful = true
+        showActions(); updateSend()
+    }
+
+    /** Incomplete output stays readable but never becomes an answer to copy, replace or replay. */
+    private fun recover(message: String, allowRetry: Boolean = true) {
+        successful = false
+        silence()
+        stream.cancel()
+        status.text = message
+        actions.removeAllViews(); follows.removeAllViews(); recovery.removeAllViews()
+        if (input.text.isBlank()) {
+            input.setText(question); input.setSelection(input.length())
+        }
+        fun option(title: String, tag: String, run: () -> Unit) {
+            recovery.addView(chipView(title, tag, run = run), LinearLayout.LayoutParams(-2, dp(48)).apply { marginEnd = dp(6) })
+        }
+        if (allowRetry) option("Try again", "assistant-retry") {
+            ask(input.text.toString().ifBlank { question }, false)
+        }
+        if (agentMode || !localOnly && ConnectedAI.forVoice(this)) option("Use Nano", "assistant-local") {
+            localOnly = true; showModel()
+            ask(input.text.toString().ifBlank { question }, false)
+        } else if (PhoneAgent.enabled(this) && PhoneAgent.key(this) == null) {
+            option("Sign in to OpenRouter", "assistant-sign-in") { OpenRouterSignIn.start(this); finish() }
+        }
+        option("Edit", "assistant-edit") { focusEditor() }
+        scroll.reveal(status)
+        updateSend()
+    }
+
+    private fun interruptAnswer() {
+        val waiting = capture.waiting
+        val retry = agent?.view()?.steps.isNullOrEmpty()
+        stop()
+        if (waiting) { inform(getString(R.string.assistant_cancelled)); showSuggestions(); return }
+        recover("Stopped.", allowRetry = retry)
+    }
+
+    private fun inform(message: String) {
+        feedback.text = message
+        feedback.visibility = View.VISIBLE
+    }
+
+    private fun focusEditor() {
+        main.removeCallbacks(automaticMic)
+        cancelListening()
+        input.requestFocus(); input.setSelection(input.length())
+        getSystemService(InputMethodManager::class.java)?.showSoftInput(input, 0)
     }
 
     private fun showActions() {
         actions.removeAllViews(); follows.removeAllViews()
-        fun add(icon: Int, description: String, tagName: String, run: () -> Unit) = actions.addView(icon(icon, description, tagName) { run() }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        fun add(icon: Int, description: String, tagName: String, run: () -> Unit) = actions.addView(icon(icon, description, tagName) { run() }.apply { padDp(14, 14, 14, 14) }, LinearLayout.LayoutParams(dp(48), dp(48)))
         add(R.drawable.ic_copy, "Copy", "assistant-copy") {
-            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Ægentica", Markdown.strip(reply)))
+            NativePrivacy.copy(this, "Ægentica", Markdown.strip(reply))
             toast("Copied. Paste it where you need it.")
         }
         add(R.drawable.ic_bookmark, "Save to notes", "assistant-save") {
@@ -590,7 +915,7 @@ class AssistantActivity : Activity() {
             toast("Saved to Notes.")
         }
         add(R.drawable.ic_share_line, "Share", "assistant-share") { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, Markdown.strip(reply)), "Share answer")) }
-        add(R.drawable.ic_volume, "Read aloud", "assistant-read") { (mouth ?: Mouth(this).also { mouth = it }).apply { begin(Ears(this@AssistantActivity).locale()); finish(Markdown.strip(reply)) } }
+        add(R.drawable.ic_volume, "Read aloud", "assistant-read") { cancelListening(); speak().finish(Markdown.strip(reply)) }
         if (!context().empty) add(R.drawable.ic_compose, "Chat about this on aegentica.se", "assistant-continue") { chatAbout() }
         if (Live.available() && ConnectedAI.geminiConfigured(this)) add(R.drawable.ic_waves, "Talk live about this screen", "assistant-live") {
             Live.pendingScreen = context().takeIf { !it.empty }
@@ -628,28 +953,114 @@ class AssistantActivity : Activity() {
     }
 
     private fun listen() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST); return }
+        main.removeCallbacks(automaticMic)
+        if (!foreground || isFinishing || listening || capture.waiting) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST)
+            return
+        }
         val e = ears ?: Ears(this).also { ears = it }
-        if (!e.available()) { toast("Offline speech is not ready on this phone. Type instead, or set up voice in Settings."); return }
-        // Talking while the agent works steers it, so the run keeps going; anything else is replaced.
-        if (agent?.running == true) { e.cancel(); mouth?.hush() } else stop()
-        mic.setColorFilter(ink(R.color.listening)); input.hint = "Listening…"
-        e.listen(onLevel = { mic.speechLevel(it) }, onPartial = { input.setText(it) },
-            onFinal = { heard -> input.setText(heard); if (heard.isNotBlank()) ask(heard, true) },
-            onStop = { problem -> mic.setColorFilter(null); mic.speechLevel(0f); input.hint = hint(); problem?.let { toast(it.message) } })
+        if (!e.available()) {
+            inform("Offline speech isn’t ready. Type here or set up voice from +.")
+            focusEditor()
+            return
+        }
+        if (brain != null) interruptAnswer()
+        silence()
+        feedback.visibility = View.GONE
+        dictationBase = input.text.toString().trimEnd()
+        listening = true; showMic()
+        hideKeyboard()
+        e.listen(
+            onLevel = { mic.speechLevel(it) },
+            onPartial = { if (listening) transcript(it) },
+            onFinal = { heard ->
+                if (listening && foreground) {
+                    transcript(heard)
+                    listening = false; showMic()
+                    // Dictation in an existing draft is an edit. Only standalone speech auto-sends.
+                    if (dictationBase.isEmpty()) ask(heard, true)
+                }
+            },
+            onStop = { problem ->
+                if (listening) {
+                    listening = false; showMic()
+                    if (problem != null) inform(problem.message)
+                }
+            },
+        )
     }
 
-    /** The model chip: the maker's logo for the agent's model, the Æ for Gemini Nano on the phone. */
+    private fun transcript(words: String) {
+        dictating = true
+        input.setText(if (dictationBase.isBlank()) words else "$dictationBase $words")
+        input.setSelection(input.length())
+        dictating = false
+    }
+
+    private fun showMic() {
+        mic.contentDescription = if (listening) "Finish speaking" else "Speak a question. Hold to talk or tap to start."
+        mic.setImageResource(if (listening) R.drawable.ic_waves else R.drawable.ic_mic_line)
+        mic.imageTintList = ColorStateList.valueOf(ink(if (listening) R.color.listening else R.color.ask_ink))
+        if (!listening) mic.speechLevel(0f)
+        showSuggestions(); updateSend()
+    }
+
+    private fun finishListening() {
+        if (!listening) return
+        runCatching { ears?.stop() }.onFailure { cancelListening() }
+    }
+
+    private fun cancelListening() {
+        main.removeCallbacks(automaticMic)
+        if (!listening) return
+        ears?.cancel(); listening = false; showMic()
+    }
+
+    private fun speak(): Mouth {
+        val voice = mouth ?: Mouth(this).also { mouth = it }
+        voice.onIdle = { showPlayback(false) }
+        voice.onProblem = { if (foreground && audioOn) { inform(it); showPlayback(false) } }
+        showPlayback(true)
+        voice.begin(Ears(this).locale())
+        return voice
+    }
+
+    private fun silence() {
+        speaking = false
+        mouth?.hush()
+        showPlayback(false)
+    }
+
+    private fun showPlayback(active: Boolean) {
+        audioOn = active
+        quiet.visibility = if (active) View.VISIBLE else View.GONE
+        updateSend()
+    }
+
     private fun showModel() {
-        if (!::model.isInitialized) return
-        val agentOn = PhoneAgent.ready(this)
+        val ready = PhoneAgent.ready(this)
+        val agentOn = !localOnly && ready && PhoneAgent.online(this)
         val id = PhoneAgent.model(this)
         model.setImageResource(if (agentOn) Makers.logo(id) ?: R.drawable.ic_surface else R.drawable.ic_surface)
-        model.contentDescription = if (agentOn) "Model: ${id.substringAfter('/')} through OpenRouter. Tap to choose another."
-            else if (PhoneAgent.enabled(this)) "Gemini Nano on this phone. Tap to sign in to OpenRouter for the full agent." else "Gemini Nano on this phone."
+        route.text = when {
+            agentOn -> id.substringAfter('/').replace('-', ' ').replaceFirstChar(Char::uppercase)
+            !localOnly && !ready && ConnectedAI.forVoice(this) -> ConnectedAI.label(this)
+            else -> "Nano · On device"
+        }
+        model.contentDescription = when {
+            agentOn -> "Model: ${id.substringAfter('/')} through OpenRouter. Tap to choose another."
+            localOnly -> "Gemini Nano on this phone. Tap to switch back."
+            ready -> "Offline. Gemini Nano on this phone."
+            ConnectedAI.forVoice(this) -> ConnectedAI.label(this)
+            PhoneAgent.enabled(this) -> "Gemini Nano on this phone. Tap to sign in to OpenRouter for the full agent."
+            else -> "Gemini Nano on this phone."
+        }
     }
 
     private fun modelTapped() {
+        cancelListening()
+        if (localOnly) { localOnly = false; showModel(); return }
         if (!PhoneAgent.enabled(this)) { toast("The agent is off in Settings, so Gemini Nano answers on this phone."); return }
         if (PhoneAgent.key(this) == null) { OpenRouterSignIn.start(this); finish(); return }
         toast("Loading OpenRouter's models…")
@@ -667,14 +1078,22 @@ class AssistantActivity : Activity() {
 
     /** The + menu: the screen, the conversation on aegentica.se, voice and the agent's settings. */
     private fun morePanel() {
+        cancelListening()
         val menu = android.widget.PopupMenu(this, plus)
         val screen = context()
-        if (selection == null && !ScreenContexts.current.empty) menu.menu.add(0, 1, 0, "Include the screen").apply { isCheckable = true; isChecked = screenOn() }
+        menu.menu.add(0, 8, 0, "Phone tools")
+        if (!screen.empty) menu.menu.add(0, 9, 0, "Preview what’s shared")
+        if (selection == null && !sharedScreen().empty) menu.menu.add(0, 1, 0, "Include the screen").apply { isCheckable = true; isChecked = screenOn() }
         if (!screen.empty) menu.menu.add(0, 2, 0, "Chat about this on aegentica.se")
         if (Live.available() && ConnectedAI.geminiConfigured(this)) menu.menu.add(0, 3, 0, "Talk live about this screen")
         if (PhoneAgent.enabled(this)) menu.menu.add(0, 4, 0, if (PhoneAgent.key(this) == null) "Sign in to OpenRouter" else "Choose the agent's model")
         menu.menu.add(0, 6, 0, if (Hands.connected) "Ægentica hands · on" else "Let it use your phone (Ægentica hands)")
         menu.menu.add(0, 7, 0, if (Backend.token(this) != null) "Ægentica on aegentica.se · connected" else "Connect to Ægentica (memory, Inbox, server jobs)")
+        if (PhoneAgent.ready(this) || ConnectedAI.forVoice(this)) menu.menu.add(0, 10, 0, "Use Nano on this phone").apply {
+            isCheckable = true; isChecked = localOnly
+        }
+        menu.menu.add(0, 11, 0, "Set up voice")
+        menu.menu.add(0, 12, 0, "Phone agent settings")
         menu.menu.add(0, 5, 0, "Assistant settings")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -685,6 +1104,11 @@ class AssistantActivity : Activity() {
                 5 -> setup(this)
                 6 -> HandsSetup.show(this)
                 7 -> BackendSetup.show(this)
+                8 -> phoneTools()
+                9 -> previewContext()
+                10 -> { localOnly = !localOnly; showModel() }
+                11 -> open(Intent(this, VoiceActivity::class.java).putExtra("setup", true))
+                12 -> PhoneAgent.settings(this) { showContext() }
             }
             true
         }
@@ -692,7 +1116,7 @@ class AssistantActivity : Activity() {
     }
 
     /** For TalkBack and keyboards: the microphone button starts listening, or sends what it heard. */
-    private fun toggleListen() { if (input.hint == "Listening…") ears?.stop() else listen() }
+    private fun toggleListen() { if (listening) finishListening() else listen() }
 
     private fun hideKeyboard() {
         getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(input.windowToken, 0)
@@ -700,26 +1124,20 @@ class AssistantActivity : Activity() {
 
     // ---------------------------------------------------------------- the phone agent
 
-    private fun askAgent(raw: String, aloud: Boolean, shown: String?) {
-        val screen = context()
-        val question = raw.trim().ifEmpty { if (screen.empty) { toast("Type or speak a question."); return } else if (selection != null) "Explain this." else "Explain what is on this screen." }
-        stop()
-        val session = agent ?: PhoneAgent.session(this, fresh = true).also { agent = it }
-        session.listener = { if (!isFinishing && agent === it) renderAgent(it) }
+    private fun askAgent(screen: ScreenContext, aloud: Boolean) {
+        val session = agent?.takeUnless { it.stopping } ?: PhoneAgent.session(this, fresh = true).also {
+            agent = it; agentScreenSent = false
+        }
+        session.listener = { if (foreground && !isFinishing && agent === it) renderAgent(it) }
         agentMode = true; agentSettled = false
         val first = !agentScreenSent && !screen.empty
-        this.question = question; reply = ""; answer.text = ""; actions.removeAllViews(); follows.removeAllViews()
-        steps.removeAllViews(); steps.visibility = View.GONE; approvalCard.visibility = View.GONE; scroll.reset()
-        asked.text = shown ?: question; input.setText("")
-        card.visibility = View.VISIBLE; showSuggestions(); hideKeyboard()
-        mouth?.hush()
-        if (aloud) (mouth ?: Mouth(this).also { mouth = it }).begin(Ears(this).locale())
+        if (aloud) speak()
         speaking = aloud
-        val turn = PhoneAgent.ask(this, session, question, screen = screen, appName = appName(screen.app), selection = selection != null,
+        PhoneAgent.ask(this, session, question, screen = screen, appName = appName(screen.app), selection = selection != null,
             aloud = aloud, firstOfInvocation = !agentScreenSent)
         if (first) agentScreenSent = true
         status.text = (if (screen.empty) "Thinking" else if (selection != null) "Reading the selection" else "Reading the screen") + " · " + PhoneAgent.label(this) +
-            if (turn.screenshot != null && PhoneAgent.vision(this)) " · sees the screenshot" else ""
+            if (first && screen.screenshot != null && PhoneAgent.vision(this)) " · sees the screenshot" else ""
         updateSend()
     }
 
@@ -729,7 +1147,7 @@ class AssistantActivity : Activity() {
         if (text.isEmpty()) return
         input.setText(""); hideKeyboard()
         agentSettled = false
-        if (aloud) { speaking = true; (mouth ?: Mouth(this).also { mouth = it }).begin(Ears(this).locale()) }
+        if (aloud) { speaking = true; speak() }
         agent?.send(AgentTurn.User(text, aloud = aloud))
         status.text = "Got it. Changing course…"
     }
@@ -741,11 +1159,17 @@ class AssistantActivity : Activity() {
     private fun renderAgent(session: AgentSession) {
         val view = session.view()
         updateSend()
-        renderSteps(view.steps)
+        if (view.steps != renderedSteps) {
+            renderedSteps = view.steps
+            renderSteps(view.steps)
+        }
         if (view.answer.isNotBlank()) {
-            reply = Prompts.reply(view.answer)
-            answer.text = Markdown.render(reply, dp(18), view.busy)
-            if (speaking) mouth?.follow(Markdown.strip(reply, streaming = true))
+            val next = Prompts.reply(view.answer)
+            if (next != reply) {
+                reply = next
+                stream.offer(reply)
+                if (speaking) mouth?.follow(Markdown.strip(reply, streaming = true))
+            }
         }
         renderApproval(view.approval)
         val running = view.steps.lastOrNull { it.status == "running" }
@@ -764,15 +1188,22 @@ class AssistantActivity : Activity() {
     /** The run ended: read the answer, show the follow-ups, or let Nano answer when OpenRouter was unreachable. */
     private fun settleAgent(view: AgentView) {
         agentSettled = true
-        if (view.offline && view.answer.isBlank()) {
+        stream.cancel()
+        if (view.offline && !view.stopped && view.answer.isBlank() && view.steps.isEmpty()) {
             // No connection: Gemini Nano answers on the phone, and says so.
             agent?.listener = null; agent = null; agentScreenSent = false
-            askBrain(question, speaking, asked.text.toString())
+            showModel(); askBrain(speaking)
             return
         }
-        if (speaking) { if (reply.isNotBlank()) mouth?.finish(Markdown.strip(reply)) else mouth?.hush() }
+        if (view.stopped || view.error != null || reply.isBlank()) {
+            val message = if (view.stopped) "Stopped." else view.error ?: "The agent returned no answer."
+            recover(if (view.steps.isEmpty()) message else "$message Check the steps above before asking again.", allowRetry = view.steps.isEmpty())
+            return
+        }
+        if (speaking) mouth?.finish(Markdown.strip(reply))
         speaking = false
-        if (reply.isNotBlank()) { answer.text = Markdown.render(reply, dp(18)); showActions() }
+        answer.text = Markdown.render(reply, dp(18))
+        complete()
     }
 
     private fun renderSteps(list: List<AgentStep>) {
@@ -796,6 +1227,7 @@ class AssistantActivity : Activity() {
         if (approvalCard.visibility == View.VISIBLE && shownApproval == approval.call.id) return
         approvalCard.removeAllViews(); shownApproval = approval.call.id
         approvalCard.visibility = View.VISIBLE
+        scroll.reveal(approvalCard)
         approvalCard.addView(label(approval.label, 15f).apply { medium(); setTextColor(ink(R.color.ask_ink)) })
         val detail = listOfNotNull(approval.reason, approval.appName.takeIf { it.isNotBlank() }?.let { "In $it" }).joinToString(" · ")
         if (detail.isNotBlank()) approvalCard.addView(label(detail, 13f).apply { setTextColor(ink(R.color.ask_ink_3)); padDp(0, 2, 0, 6) })
@@ -811,27 +1243,41 @@ class AssistantActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
-        if (code == REQUEST && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) listen()
+        if (code != REQUEST) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            if (foreground) listen() else pendingMic = true
+        } else inform("Microphone access is off. You can still type a question.")
     }
 
-    /** Leaving stops listening, speaking and generation; nothing continues out of sight. */
+    /** Invalidate callbacks before cancellation, including callbacks already queued on the main thread. */
     private fun stop() {
         request++
+        capture.cancel(); stream.cancel()
+        cancelListening(); ears?.cancel()
         brain?.cancel(); brain = null
+        agent?.listener = null
         agent?.stop()
-        ears?.cancel(); mic.speechLevel(0f); mic.setColorFilter(null)
-        mouth?.hush()
-        if (::send.isInitialized) updateSend()
+        silence()
     }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
-    override fun onResume() { super.onResume(); NativePrivacy.apply(this, window) }
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+        NativePrivacy.apply(this, window)
+        if (pendingMic) { pendingMic = false; listen() }
+    }
+
     override fun onPause() {
+        foreground = false
         if (!handedOver) {
-            if (brain != null) status.text = "Stopped when you left. Ask again to continue."
+            val interrupted = busy()
             stop()
-        }
+            if (interrupted && !successful && question.isNotEmpty()) {
+                recover("Stopped when you left. Ask again to continue.", allowRetry = agent?.view()?.steps.isNullOrEmpty())
+            }
+        } else { cancelListening(); silence() }
         super.onPause()
     }
     /** Like the system assistant overlay, the panel closes once the owner leaves it. */
@@ -842,7 +1288,7 @@ class AssistantActivity : Activity() {
     override fun onDestroy() {
         if (!handedOver) stop()
         // The conversation goes to Ægentica's chat history once it is over (when the phone is connected).
-        if (!handedOver) agent?.let { Backend.saveConversation(applicationContext, it) }
+        if (!handedOver && !isChangingConfigurations) agent?.let { Backend.saveConversation(applicationContext, it) }
         ServerJobs.removeObserver(jobWatcher); jobs.detach()
         SheetBrowser.detach(browserFrame); if (SheetBrowser.listener === browserWatcher) SheetBrowser.listener = null
         PriceVoice.cancel(ears)
@@ -851,7 +1297,7 @@ class AssistantActivity : Activity() {
         if (Hands.onActive === stepAside) Hands.onActive = null
         main.removeCallbacksAndMessages(null)
         mouth?.close(); mouth = null
-        ScreenContexts.clear(invocation)
+        if (!isChangingConfigurations) ScreenContexts.clear(invocation)
         super.onDestroy()
     }
 
@@ -868,7 +1314,24 @@ class AssistantActivity : Activity() {
         /** Pixels the browser above the answer takes. */
         var taken = 0
 
-        fun reset() { tallest = 0; requestLayout() }
+        private var target: View? = null
+        fun reset() { tallest = 0; target = null; scrollTo(0, 0); requestLayout() }
+        fun reveal(view: View) { target = view; requestLayout() }
+
+        override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) target = null
+            return super.onInterceptTouchEvent(event)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            super.onLayout(changed, l, t, r, b)
+            // Stay with the new turn while it grows into view. Once its start is visible at
+            // the top, or the reader touches the thread, streaming must not move it again.
+            target?.let {
+                scrollTo(0, it.top)
+                if (scrollY >= it.top) target = null
+            }
+        }
 
         /** Height the system bars, the cutout and the keyboard leave, minus the sheet's bar and margins. */
         private fun room(): Int {
@@ -880,13 +1343,14 @@ class AssistantActivity : Activity() {
                 val insets = wm.currentWindowMetrics.windowInsets.getInsets(SHEET_INSETS)
                 insets.top + insets.bottom
             }.getOrDefault(0) else 0
-            // The bar (52dp), the header row (40dp) and the sheet's margins and padding.
-            return screen - taken - this.taken - (132 * density).toInt()
+            // Header, one-line editor and margins. The parent's measure spec accounts for wrapping.
+            return screen - taken - this.taken - (144 * density).toInt()
         }
 
         override fun onMeasure(widthSpec: Int, heightSpec: Int) {
             val density = resources.displayMetrics.density
-            val cap = minOf((resources.displayMetrics.heightPixels * 0.5f).toInt(), (460 * density).toInt(), room()).coerceAtLeast((96 * density).toInt())
+            val available = if (MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED) Int.MAX_VALUE else MeasureSpec.getSize(heightSpec)
+            val cap = minOf(available, (resources.displayMetrics.heightPixels * 0.5f).toInt(), (460 * density).toInt(), room().coerceAtLeast((64 * density).toInt()))
             super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST))
             val height = maxOf(measuredHeight, minOf(tallest, cap))
             tallest = maxOf(tallest, height)
@@ -904,7 +1368,12 @@ class AssistantActivity : Activity() {
         /** Kept for older renders; the sheet is opaque either way. */
         internal var blurForTest: Boolean? = null
         private const val REQUEST = 46
-        val SUGGESTIONS = listOf("Explain this", "Summarize", "Fill in what's missing", "Draft a reply")
+        internal val SCREEN_SUGGESTIONS = listOf(
+            "Explain" to "Explain what is on this screen in plain language. Focus on the most important part.",
+            "Summarize" to "Summarize this screen in three brief points. Include any deadline or action I need to take.",
+            "Draft a reply" to "Write a short reply to this message in its language. Give just the draft. Do not send it.",
+            "Fill in gaps" to "Suggest entries for the missing fields in order. Flag anything that needs my input."
+        )
         /** Chips for selected text: what the owner sees, then what the model is asked. */
         val SELECTION_SUGGESTIONS = listOf(
             "Explain" to "Explain this in plain words.",
@@ -914,6 +1383,16 @@ class AssistantActivity : Activity() {
         fun intent(context: Context, direct: Boolean = false) = Intent(context, AssistantActivity::class.java).putExtra(DIRECT, direct)
 
         const val SOURCE_APP = "com.caceras.surfacelab.extra.SOURCE_APP"
+        // An unsent draft is handed off in memory, never through an exported intent.
+        private const val BAR_DRAFT = "com.caceras.surfacelab.extra.BAR_DRAFT"
+        private var barDraft: Pair<String, String>? = null
+        internal fun fromBar(context: Context, draft: String, share: Boolean): Intent {
+            val token = UUID()
+            barDraft = token to draft
+            Handler(Looper.getMainLooper()).postDelayed({ if (barDraft?.first == token) barDraft = null }, 30_000)
+            return intent(context, direct = !share).putExtra(BAR_DRAFT, token).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
         private const val RESUME = "com.caceras.surfacelab.extra.RESUME"
 
         /** The current agent conversation in the sheet, from outside an activity (the rabbit, a notification). */

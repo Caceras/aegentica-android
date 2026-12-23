@@ -395,6 +395,8 @@ abstract class ShellActivity : Activity(), ShellBridge.Phone {
 
     /** The phone's tools shared by every site. */
     protected fun phoneTools(): List<Pair<String, () -> Unit>> = listOf(
+        "Ask Ægentica" to { startActivity(AssistantActivity.intent(this, direct = true)) },
+        "Digital assistant" to { AssistantActivity.setup(this) },
         "Notes and tasks" to { startActivity(Intent(this, HomeActivity::class.java)) },
         "Record and transcribe" to { startActivity(TranscribeActivity.intent(this)) },
         "Talk hands-free" to { startActivity(Intent(this, VoiceActivity::class.java)) },

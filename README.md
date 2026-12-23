@@ -31,10 +31,10 @@ A native Kotlin Android workspace for **Today · AI · Library**, now **transcri
 
 **[Second-brain guide](docs/second-brain.md)** · [Research, Oct 2026](docs/research/2026-10-second-brain.md) · [Everyday guide](docs/everyday-workspace.md) · [Implementation and limits](docs/everyday-assistant-plan.md) · [Workspace acceptance](docs/audits/2026-09-16-workspace.md)
 
-[![Android checks](https://github.com/Caceras/my-surface-app/actions/workflows/build.yml/badge.svg?branch=improve-pixel-assistant)](https://github.com/Caceras/my-surface-app/actions/workflows/build.yml)
+[![Android checks](https://github.com/Caceras/aegentica-android/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/Caceras/aegentica-android/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-70CEFA.svg)](LICENSE)
 
-**[Download the Nano preview APK](https://github.com/Caceras/my-surface-app/releases/download/preview-improve-pixel-assistant/aegentica-ai-nano.apk)** · [What changed](docs/preview-notes.md) · [Phone setup](docs/getting-started.md) · [Android plan](docs/android-native-plan.md) · [Deep audit](docs/audits/2026-09-15.md) · [Test/process audit](docs/audits/iteration-efficiency.md) · [Iteration workflow](docs/iteration-workflow.md) · [Contribute](CONTRIBUTING.md)
+**[Download the Nano preview APK](https://github.com/Caceras/aegentica-android/releases/download/debug-latest/aegentica-ai-nano.apk)** · [What changed](docs/preview-notes.md) · [Phone setup](docs/getting-started.md) · [Android plan](docs/android-native-plan.md) · [Deep audit](docs/audits/2026-09-15.md) · [Test/process audit](docs/audits/iteration-efficiency.md) · [Iteration workflow](docs/iteration-workflow.md) · [Contribute](CONTRIBUTING.md)
 
 > The **Ægentica AI** workspace is now merged into `main`. Use the build-specific link in the release notes for the exact version being tested. This preview is not a Play Store release. Export your workspace before any reinstall (conversation export on older builds).
 
@@ -42,7 +42,7 @@ A native Kotlin Android workspace for **Today · AI · Library**, now **transcri
 
 - **Transcribe verbatim.** One tap (or the Quick Settings tile) starts on-device, time-stamped transcription that keeps going with the screen locked; the original stays untouched while **Polish** cleans a copy and **Show changes** marks every edited word.
 - **Keep the audio, get the speakers.** *Record audio* keeps the recording itself on the phone; **Transcribe with Gemini** returns time-stamped lines per speaker (Swedish/English detected automatically) and **Name speakers** puts real names on them. Share audio files in from Recorder or messages.
-- **Your phone's assistant.** Choose Ægentica as the digital assistant and ask about any screen from a sheet over the app, styled like aegentica.se. Its own agent answers on **OpenRouter** with the screen and screenshot attached (sign in once in Settings → *Phone agent*; Claude Sonnet 5.5 by default, any model that sees and uses tools). Hold the mic to talk, talk again to steer it, and hear the answer read aloud. Gemini Nano answers when there is no connection. [Shared playbook](docs/playbook.md). **Chat about this** opens a new chat on aegentica.se with the screen's text and screenshot in the message box, ready for your question. **Agent voice** adds a real-time LiveKit agent that can see a screen you share and suggests actions you confirm.
+- **Your phone's assistant.** From **Phone → Digital assistant**, choose Ægentica. Invoke it over an app, check the attached screen and model, and tap **Explain**, **Summarize** or **Draft a reply**. Scroll back through answers and ask follow-ups even on device. [Assistant controls](docs/getting-started.md#use-the-digital-assistant). Its own agent answers on **OpenRouter** with the screen and screenshot attached (sign in once in Settings → *Phone agent*; Claude Sonnet 5.5 by default, any model that sees and uses tools). Hold the mic to talk, talk again to steer it, and hear the answer read aloud. Gemini Nano answers when there is no connection. [Shared playbook](docs/playbook.md). **Chat about this** opens a new chat on aegentica.se with the screen's text and screenshot in the message box, ready for your question. **Agent voice** adds a real-time LiveKit agent that can see a screen you share and suggests actions you confirm.
 - **It can use your phone.** Turn on **Ægentica hands** and the assistant gesture brings up a floating bar with the rabbit over any app. It reads the screen and taps, types, scrolls and opens apps for you while the rabbit shows each move. It asks before acting, always asks before sending, calling, paying or deleting, never types passwords, and stops at once with Stop or a touch on the screen. [Hands and the floating bar](docs/hands.md) · [North star](docs/NORTH_STAR.md).
 - **A browser in the sheet.** The agent opens web pages right in the sheet, reads them and clicks or types for you after you allow it, while you watch and can take over by tapping the page. Buying, sending and submitting always ask; passwords are never typed.
 - **Ægentica on aegentica.se.** Connect once (Settings → *Connect to Ægentica*) and the phone agent checks your memory, reads your Inbox and drafts replies you send yourself, proposes tasks, and hands long jobs to the server agent. Watch a job in the floating bar, the sheet and a live notification: its steps, tables filling in, pictures, files, the cost, and Ægentica's browser live, which you can take over. A step that costs money shows its price and is approved by a tap, or by voice after the amount is read back. Phone chats continue in Ægentica's chat history. [Back office on the phone](docs/backend.md).
@@ -71,7 +71,7 @@ Curated native framework illustrations from the original Ægentica AI branding p
 ## Try it on a Pixel
 
 1. Download **`aegentica-ai-nano.apk`** from the preview link above and open it on the phone. Allow installation from your browser if Android asks.
-2. Open **Ægentica AI**: it opens aegentica.se, your own agent, with the same chats, agents, tasks and memory as on the computer. Sign in with your aegentica.se password (Google Password Manager can fill it). **Phone** in the side menu opens notes, recording, voices, the Ægentica bar for browsing, and settings. Check the build number in **Settings** against the [preview release](https://github.com/Caceras/my-surface-app/releases/tag/preview-improve-pixel-assistant).
+2. Open **Ægentica AI**: it opens aegentica.se, your own agent, with the same chats, agents, tasks and memory as on the computer. Sign in with your aegentica.se password (Google Password Manager can fill it). **Phone** in the side menu opens notes, recording, voices, the Ægentica bar for browsing, and settings. Check the build number in **Settings** against the [preview release](https://github.com/Caceras/aegentica-android/releases/tag/debug-latest).
 3. Select **Check / prepare on-device model**. Initial model and speech downloads need an internet connection.
 4. Type a short question. Then open **Settings → Set up voice & test playback** to choose your language, download offline speech, and test the speaker.
 5. Tap the round **Voice** button in the empty message box, speak, and pause. Use **Type** to return to the shared chat. Enable **Keep talking** only when you want the microphone to reopen after the reply.
@@ -84,10 +84,10 @@ The Pixel 10 Pro XL is listed in Google's Prompt API support table. Availability
 
 | Entry point | What happens | Setup |
 |---|---|---|
-| App | Opens typed chat and the current draft | Open Ægentica AI |
+| App | Opens aegentica.se. The Phone menu also offers Ask Ægentica without sharing the screen | Open Ægentica AI |
 | Voice | Opens the foreground voice conversation | Chat → Voice |
 | Pixel Quick Tap | Opens chat with a back-of-phone double tap | Android Settings → System → Gestures → Quick Tap → Open app |
-| Assistant gesture | Opens Voice where Android supports the selected assistant | Settings → Set as digital assistant |
+| Assistant gesture | Opens the assistant sheet or floating bar with the screen Android shares | Phone → Digital assistant |
 | Quick Settings | **Ægentica** tile opens Ægentica and says what it is doing (Working, Waiting for you, Answer ready); Voice tile opens Voice; **Transcribe** tile starts or opens a transcript | Add the tiles from Android's tile editor |
 | Home widget | **Ægentica** (2×1): the rabbit and what Ægentica is doing, tap to ask; the classic widget: Capture/Talk, pinned-note or last-answer preview only when enabled | Long-press the home screen → Widgets → Ægentica AI |
 | Launcher shortcuts | **Ask Ægentica** (Ægentica over the home screen), Transcribe, Voice, History and Capture note; Chat/Voice can be pinned | Long-press the launcher icon |
@@ -95,7 +95,7 @@ The Pixel 10 Pro XL is listed in Google's Prompt API support table. Availability
 | Share sheet | **Ask Ægentica**: links, text, pictures, screenshots, PDFs (first page) and text files open Ægentica over the app with them as context. **Ægentica AI**: shared text becomes a new chat's draft on aegentica.se | Share → Ask Ægentica or Ægentica AI |
 | NFC tag | Tap a tag and Ægentica starts on what you wrote on it; only tags this phone wrote start at once, others show their words and wait for *Start* | Settings → *NFC tag* → type the request, hold a tag to the phone |
 | Ægentica keys | A full keyboard (Svenska å ä ö or English, numbers, symbols, emoji, accents on long press, dictation) that can replace Gboard, with Ægentica inside: **Æ** turns the keys into Ægentica, live, working on what you are writing (steps, streaming answer, Insert / Replace cards, Allow for actions), drag up for the full sheet over the app | Settings → *Ægentica keys* → Turn on, then Choose keyboard (two taps); also in aegentica.se's Phone menu |
-| Text selection | One entry, *Ægentica*: the sheet opens over the app with the selection as context, the agent helps at once, and *Replace* puts an answer back in an editable field. On Ægentica's own pages (aegentica.se and its bar) *Ægentica* is first in the selection toolbar | Select text → *Ægentica* (first on our pages; in other apps it sits in the ⋮ menu, after Android's own smart action) |
+| Text selection | The *Ægentica* sheet opens with the selection. Choose an edit or ask a question, then *Replace* puts an answer back in an editable field. On Ægentica's own pages (aegentica.se and its bar) *Ægentica* is first in the selection toolbar | Select text → *Ægentica* (first on our pages; in other apps it sits in the ⋮ menu, after Android's own smart action) |
 
 Ægentica AI does not implement a wake word, unattended phone automation (Ægentica hands acts only on a request you made, visibly, with Stop), background Nano inference, web browsing, Wear OS, or Android Auto. Calendar and Beeper are optional permission-gated integrations. Background connected routines require explicit provider and routine approval. [Ægentica AI behavior and limits](docs/surfaces.md).
 
@@ -112,8 +112,8 @@ The project is Kotlin with Android framework views. `main` and `core` declare no
 **Pinned toolchain:** JDK 21, Gradle 9.7.1, Android SDK/build-tools 36, AGP 9.3.2. [Version reference](docs/versions.md).
 
 ```bash
-git clone --branch improve-pixel-assistant https://github.com/Caceras/my-surface-app.git
-cd my-surface-app
+git clone --branch main https://github.com/Caceras/aegentica-android.git
+cd aegentica-android
 python tools/check.py
 gradle testCoreDebugUnitTest lintCoreDebug lintNanoDebug assembleCoreDebug assembleNanoDebug --no-daemon
 ```

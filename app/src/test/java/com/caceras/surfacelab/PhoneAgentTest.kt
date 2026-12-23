@@ -361,4 +361,19 @@ class PhoneAgentTest {
         ConnectedAI.httpForTest = ConnectedAI.Http { _, _, _, _ -> ConnectedAI.Response(403, "application/json", ByteArrayInputStream("""{"error":{"message":"Invalid code"}}""".toByteArray())) {} }
         assertThrows(IllegalStateException::class.java) { OpenRouterSignIn.exchange("bad", verifier) }
     }
+
+    @Test fun `a stream cut off before its finish never runs a tool or replays its partial reply`() {
+        val tools = Tools()
+        val agent = session(tools)
+        val tool = toolCall(0, "missing-end", "phone_snapshot", "{}")
+        server.reply("data: "+text("A partial response")+"\n\ndata: "+tool+"\n\n")
+        agent.send(AgentTurn.User("Read the screen"))
+        waitUntil("lost stream") { !agent.running }
+        assertNotNull(agent.view().error); assertTrue(tools.ran.isEmpty())
+        server.reply(sse(text("Finished.", "stop")))
+        agent.send(AgentTurn.User("Try again"))
+        waitUntil("new response") { !agent.running }
+        assertEquals("Finished.", agent.view().answer)
+        assertFalse(server.last().getJSONArray("messages").toString().contains("A partial response"))
+    }
 }

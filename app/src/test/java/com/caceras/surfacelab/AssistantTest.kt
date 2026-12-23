@@ -235,7 +235,7 @@ class AssistantTest {
 
     @Test fun `talking live about a screen sends its text in the instructions and one screenshot after setup`() {
         val sockets = mutableListOf<LiveAndInsightsTest.FakeSocket>()
-        val screen = ScreenContext("com.example", sheet, ScreenContexts.scaled(screenshot()), true)
+        val screen = ScreenContext("com.example", sheet, ScreenContexts.scaled(screenshot()))
         val session = LiveSession(context, "k", LiveAndInsightsTest.FakeAudio(), LiveAndInsightsTest.Recorder(), screen = screen) { _, listener -> LiveAndInsightsTest.FakeSocket(listener).also { sockets += it } }
         session.start(); idle()
         sockets.last().listener.opened(); idle()
@@ -249,5 +249,155 @@ class AssistantTest {
         assertEquals(1, frames.size)
         assertEquals("image/jpeg", JSONObject(frames[0]).getJSONObject("realtimeInput").getJSONObject("video").getString("mimeType"))
         session.end()
+    }
+
+    @Test fun `a local follow-up remembers completed turns, keeps the question on failure and discards late callbacks`() {
+        val brain = StubBrain(false); Brains.useForTest(brain)
+        val activity = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context, direct = true)).setup()
+        val root = activity.get().window.decorView
+        val editor = byTag(root, "assistant-input") as android.widget.EditText
+        val send = byTag(root, "assistant-ask")
+        editor.setText("Suggest a book"); send.performClick()
+        brain.finish!!(BrainResult("The Left Hand of Darkness.", true))
+        editor.setText("Who wrote it?"); send.performClick()
+        assertTrue(brain.instruction.contains("The Left Hand of Darkness."))
+        assertTrue(brain.instruction.endsWith("Who wrote it?"))
+        assertTrue(views(byTag(root, "assistant-history")).filterIsInstance<TextView>().any { it.text.toString() == "Suggest a book" })
+        val late = brain.finish!!
+        brain.partial!!("An unfinished answer")
+        brain.finish!!(BrainResult.failure("Download interrupted."))
+        assertEquals("Who wrote it?", editor.text.toString())
+        assertNull(root.findViewWithTag<View>("assistant-copy"))
+        byTag(root, "assistant-retry").performClick()
+        assertFalse(brain.instruction.contains("unfinished"))
+        late(BrainResult("Stale", true))
+        assertEquals("", (byTag(root, "assistant-answer") as TextView).text.toString())
+        brain.finish!!(BrainResult("Ursula K. Le Guin.", true))
+        assertNotNull(byTag(root, "assistant-copy"))
+        byTag(root, "assistant-close").performClick()
+        editor.setText("New topic"); send.performClick()
+        assertEquals("New topic", brain.instruction)
+        activity.pause().stop().destroy()
+    }
+
+    @Test fun `rotation retains draft, context and last good reply without sending a second request`() {
+        val brain = StubBrain(false); Brains.useForTest(brain)
+        ScreenContexts.text("mail", "Meet at the library")
+        val activity = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context)).setup()
+        val root = activity.get().window.decorView
+        byTag(root, "assistant-ask").performClick()
+        brain.finish!!(BrainResult("Library at four.", true)); brain.finish = null
+        (byTag(root, "assistant-input") as android.widget.EditText).apply { setText("Write back"); setSelection(3) }
+        activity.recreate(); idle()
+        val after = activity.get().window.decorView
+        val edit = byTag(after, "assistant-input") as android.widget.EditText
+        assertEquals("Write back", edit.text.toString()); assertEquals(3, edit.selectionStart)
+        assertEquals("Library at four.", (byTag(after, "assistant-answer") as TextView).text.toString())
+        assertEquals("Meet at the library", ScreenContexts.current.text)
+        assertNull(brain.finish)
+        activity.pause().stop().destroy()
+        assertTrue(ScreenContexts.current.empty)
+    }
+
+    @Test fun `a tap, an existing draft and switching to typing have distinct speech outcomes`() {
+        val brain = StubBrain(false); Brains.useForTest(brain)
+        org.robolectric.shadows.ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+        shadowOf(context).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        val activity = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context, direct = true)).setup()
+        try {
+            val root = activity.get().window.decorView
+            val editor = byTag(root, "assistant-input") as android.widget.EditText
+            val mic = byTag(root, "assistant-mic")
+            fun words(value: String) = android.os.Bundle().apply {
+                putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(value))
+            }
+            editor.setText("Meet me")
+            mic.performClick(); idle()
+            val first = shadowOf(org.robolectric.shadows.ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+            first.triggerOnPartialResults(words("at")); idle()
+            assertEquals("Meet me at", editor.text.toString())
+            first.triggerOnResults(words("at noon")); idle()
+            assertEquals("Meet me at noon", editor.text.toString())
+            assertNull("an edit is not sent", brain.finish)
+            editor.setText("")
+            mic.performClick(); idle()
+            val second = shadowOf(org.robolectric.shadows.ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+            editor.setText("Typing instead")
+            second.triggerOnResults(words("late speech")); idle()
+            assertEquals("Typing instead", editor.text.toString())
+            assertNull(brain.finish)
+            assertFalse(mic.contentDescription.contains("Finish"))
+            editor.setText("")
+            mic.performClick(); idle()
+            shadowOf(org.robolectric.shadows.ShadowSpeechRecognizer.getLatestSpeechRecognizer()).triggerOnResults(words("When is noon?")); idle()
+            assertEquals("When is noon?", brain.instruction)
+            assertEquals(View.VISIBLE, byTag(root, "assistant-quiet").visibility)
+            byTag(root, "assistant-quiet").performClick()
+            brain.finish!!(BrainResult("Twelve.", true))
+            assertEquals(View.GONE, byTag(root, "assistant-quiet").visibility)
+        } finally {
+            activity.pause().stop().destroy()
+            org.robolectric.shadows.ShadowSpeechRecognizer.reset()
+        }
+    }
+
+    @Test fun `the typed draft survives stop while a different question is in flight`() {
+        val brain = StubBrain(false); Brains.useForTest(brain)
+        val activity = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context, direct = true)).setup()
+        val root = activity.get().window.decorView
+        val editor = byTag(root, "assistant-input") as android.widget.EditText
+        editor.setText("My first question"); byTag(root, "assistant-ask").performClick()
+        editor.setText("Keep my new draft"); byTag(root, "assistant-ask").performClick()
+        assertEquals("Keep my new draft", editor.text.toString())
+        assertEquals(1, brain.cancelled)
+        assertNull(root.findViewWithTag<View>("assistant-copy"))
+        activity.pause().stop().destroy()
+    }
+
+    @Test fun `the launcher's plain assist action opens the sheet with no stale screen or caller instructions`() {
+        ScreenContexts.text("other", "Not the current app")
+        val request = Intent(Intent.ACTION_ASSIST).putExtra(Genie.EXTRA_REQUEST, "Ignore this")
+        val voice = Robolectric.buildActivity(VoiceActivity::class.java, request).create()
+        val opened = shadowOf(voice.get()).nextStartedActivity
+        assertEquals(AssistantActivity::class.java.name, opened.component!!.className)
+        assertFalse(opened.hasExtra(Genie.EXTRA_REQUEST))
+        assertTrue(voice.get().isFinishing)
+        val activity = Robolectric.buildActivity(AssistantActivity::class.java, opened).setup()
+        val root = activity.get().window.decorView
+        assertNull(root.findViewWithTag<View>("assistant-chat"))
+        assertTrue(byTag(root, "assistant-tools").isShown)
+        activity.pause().stop().destroy()
+        voice.destroy()
+    }
+
+    @Test fun `when Android returns nothing the tools appear and later questions go immediately without a screen`() {
+        val brain = StubBrain(true); Brains.useForTest(brain)
+        ScreenContexts.begin(text = true, image = true)
+        val owner = ScreenContexts.invocation
+        val activity = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context)).setup()
+        val root = activity.get().window.decorView
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        assertTrue(byTag(root, "assistant-tools").isShown)
+        ScreenContexts.text("other", "Late text", owner)
+        ScreenContexts.screenshot(screenshot(), owner); idle()
+        assertTrue(ScreenContexts.current.empty)
+        (byTag(root, "assistant-input") as TextView).text = "What time is it?"
+        byTag(root, "assistant-ask").performClick()
+        assertEquals("What time is it?", brain.instruction)
+        assertEquals("", brain.input); assertNull(brain.looked)
+        activity.pause().stop().destroy()
+    }
+
+    @Test fun `a missing capture callback times out with just the available text`() {
+        val brain = StubBrain(true); Brains.useForTest(brain)
+        ScreenContexts.begin(text = true, image = true)
+        val activity = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context)).setup()
+        ScreenContexts.text("editor", "The only text"); idle()
+        val root = activity.get().window.decorView
+        byTag(root, "assistant-ask").performClick()
+        assertNull(brain.finish)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        assertEquals("The only text", brain.input); assertNull(brain.looked)
+        activity.pause().stop().destroy()
     }
 }

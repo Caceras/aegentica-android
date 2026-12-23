@@ -643,7 +643,7 @@ class ShotTest {
     @Test fun `assistant panel over another app`() = assistantShots("")
     @Test @Config(qualifiers = "w411dp-h914dp-night-xxhdpi") fun `assistant panel over another app in dark mode`() = assistantShots("-night")
 
-    /** The frosted sheet over a stand-in Sheets screen whose rows run under it, so the glass shows what it blurs. */
+    /** The native sheet over a stand-in spreadsheet, with a deterministic answer. */
     private fun assistantShots(suffix: String) {
         val app=RuntimeEnvironment.getApplication()
         val rows=listOf("SEO task","Hemsidetyp?","Har ni jobbat med byrå tidigare?","Kan ni ge en bakgrund om er hemsida","Viktigaste tjänsterna?","Vilka sökord tror ni är viktigast?","Målgrupp?","Säsonger?",
@@ -678,6 +678,12 @@ class ShotTest {
             root.findViewWithTag<View>("assistant-ask").performClick()
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             shootSheet("assistant-panel$suffix",activity.get(),shot)
+            if (suffix.isEmpty()) {
+                root.findViewWithTag<View>("assistant-close").performClick()
+                root.findViewWithTag<View>("assistant-screen").performClick()
+                shootSheet("assistant-private",activity.get(),shot)
+                root.findViewWithTag<View>("assistant-screen").performClick()
+            }
             activity.pause().stop().destroy()
         } finally { Brains.useForTest(null); ScreenContexts.begin(); AssistantActivity.blurForTest=null }
     }

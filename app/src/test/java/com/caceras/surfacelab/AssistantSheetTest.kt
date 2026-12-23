@@ -161,7 +161,7 @@ class AssistantSheetTest {
         val root = activity.get().window.decorView
         (byTag(root, "assistant-input") as TextView).text = "Översätt"
         byTag(root, "assistant-ask").performClick()
-        waitUntil("the run") { PhoneAgent.current?.running == true }
+        waitUntil("the first request") { PhoneAgent.current?.running == true && server.sent.isNotEmpty() }
         assertEquals("Stop", byTag(root, "assistant-ask").contentDescription)
         (byTag(root, "assistant-input") as TextView).text = "På engelska"
         assertEquals("typing turns Stop into a steer", "Tell the agent", byTag(root, "assistant-ask").contentDescription)
@@ -251,5 +251,71 @@ class AssistantSheetTest {
         byTag(again, "assistant-replace").performClick(); idle()
         assertEquals("Tre punkter.", back)
         resumed.pause().stop().destroy()
+    }
+
+    @Test fun `quick send waits for the captured screen once, and disabling it removes the whole earlier request`() {
+        ScreenContexts.begin(text = true, image = true)
+        val activity = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context)).setup()
+        val root = activity.get().window.decorView
+        val editor = byTag(root, "assistant-input") as android.widget.EditText
+        server.stream("See the outline.")
+        editor.setText("Read this"); byTag(root, "assistant-ask").performClick()
+        ScreenContexts.text("editor", "PRIVATE OUTLINE"); idle()
+        assertNull("still waiting for the image", PhoneAgent.current)
+        assertEquals("Stop", byTag(root, "assistant-ask").contentDescription)
+        ScreenContexts.screenshot(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)); idle()
+        waitUntil("reply with both parts") { text(root, "assistant-answer") == "See the outline." && PhoneAgent.current?.running == false }
+        val payload = server.sent.remove().toString()
+        assertTrue(payload.contains("PRIVATE OUTLINE")); assertTrue(payload.contains("image_url"))
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        assertTrue(server.sent.isEmpty())
+        byTag(root, "assistant-screen").performClick()
+        server.stream("Seven.")
+        editor.setText("Four plus three"); byTag(root, "assistant-ask").performClick()
+        waitUntil("new reply") { text(root, "assistant-answer") == "Seven." }
+        val next = server.sent.remove().toString()
+        assertFalse(next.contains("PRIVATE OUTLINE")); assertFalse(next.contains("image_url")); assertFalse(next.contains("See the outline."))
+        activity.pause().stop().destroy()
+    }
+
+    @Test fun `stopping or leaving during capture sends nothing and a late screenshot cannot reopen a closed screen`() {
+        ScreenContexts.begin(text = true, image = true)
+        val activity = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context)).setup()
+        val root = activity.get().window.decorView
+        (byTag(root, "assistant-input") as TextView).text = "Help"
+        byTag(root, "assistant-ask").performClick()
+        byTag(root, "assistant-ask").performClick()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        assertNull(PhoneAgent.current); assertEquals("Help", text(root, "assistant-input"))
+        activity.pause().stop().destroy()
+
+        ScreenContexts.begin(text = true, image = true)
+        val owner = ScreenContexts.invocation
+        val second = Robolectric.buildActivity(AssistantActivity::class.java, AssistantActivity.intent(context)).setup()
+        val next = second.get().window.decorView
+        (byTag(next, "assistant-input") as TextView).text = "Another question"
+        byTag(next, "assistant-ask").performClick()
+        assertEquals("Stop", byTag(next, "assistant-ask").contentDescription)
+        second.pause().stop().destroy()
+        ScreenContexts.screenshot(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888), owner)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        assertTrue(ScreenContexts.current.empty); assertNull(PhoneAgent.current)
+    }
+
+    @Test fun `an empty online stream is recoverable on device without another paid request`() {
+        val activity = open()
+        val root = activity.get().window.decorView
+        server.stream("")
+        (byTag(root, "assistant-input") as TextView).text = "Summarize my notes"
+        byTag(root, "assistant-ask").performClick()
+        waitUntil("local option") { root.findViewWithTag<View>("assistant-local") != null }
+        assertEquals("Summarize my notes", text(root, "assistant-input"))
+        assertNull(root.findViewWithTag<View>("assistant-copy"))
+        byTag(root, "assistant-local").performClick()
+        assertEquals("Summarize my notes", brain.asked)
+        brain.finish!!(BrainResult("Done on device.", true))
+        assertEquals("Done on device.", text(root, "assistant-answer"))
+        assertEquals(1, server.sent.size)
+        activity.pause().stop().destroy()
     }
 }
